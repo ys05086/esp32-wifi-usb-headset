@@ -11,7 +11,7 @@ _language = 'ko'
 
 
 def preferred_language(settings):
-    if settings.get('language') in LANGUAGES:
+    if isinstance(settings.get('language'), str) and settings['language'] in LANGUAGES:
         return settings['language']
     try:
         name = locale.getlocale()[0] or ''
@@ -20,13 +20,21 @@ def preferred_language(settings):
     return 'ko' if name.lower().startswith(('ko', 'korean')) else 'en'
 
 
-def saved_language():
+def _saved_settings():
     folder = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).parent
     try:
         settings = json.loads((folder / 'settings.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         settings = {}
-    return preferred_language(settings if isinstance(settings, dict) else {})
+    return settings if isinstance(settings, dict) else {}
+
+
+def saved_language():
+    return preferred_language(_saved_settings())
+
+
+def saved_theme():
+    return 'dark' if _saved_settings().get('theme') == 'dark' else 'light'
 
 
 def set_language(language):

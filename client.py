@@ -1,5 +1,6 @@
 """PC audio endpoints <-> Wi-Fi ESP32 USB headset for phone calls."""
-from i18n import tr
+from contextlib import ExitStack
+from i18n import Message, tr
 import ipaddress
 import queue
 import secrets
@@ -15,6 +16,14 @@ from protocol import LevelReader, ListeningLevel, ReturnBuffer, level_command, m
 from audio_format import endpoint_format, PCMConverter
 from audio_quality import QualitySettings, AACProcessor
 from microphone_level import GainRamp
+
+
+def _error_text(error):
+    # Keep the source template for a live language switch. Preserve OS/device
+    # errors verbatim, including error codes formatted by the driver.
+    if len(error.args) == 1 and isinstance(error.args[0], Message):
+        return error.args[0]
+    return str(error)
 
 
 class HeadsetClient:
@@ -38,6 +47,8 @@ class HeadsetClient:
         self.microphone_ramp = GainRamp()
         self.input_clipped_samples = 0
         self.mic_muted = self.return_muted = False
+        self.phase = 'starting'
+        self.error_kind = None
         self.status = tr('연결 준비 중')
         self.sent = self.input_drops = self.audio_errors = 0
         self.capture_errors = self.playback_errors = 0
@@ -104,11 +115,14 @@ class HeadsetClient:
                         self.quality_drops += 1
                 self.quality_report = self.processor.report()
         except Exception as error:
-            self.quality_error = tr('AAC 처리 실패: {v0}', v0=error)
+            self.quality_error = tr('AAC 처리 실패: {v0}', v0=_error_text(error))
             self.stop_event.set()
 
     def run(self):
         timer = None; sock = None; seq = 0; com_initialized = False
+        # Classify failures at the operation that failed, independently of
+        # the current UI language and the driver's localized error text.
+        stage = 'other'
         try:
             if sys.platform == 'win32':
                 import ctypes
@@ -119,26 +133,38 @@ class HeadsetClient:
                     raise RuntimeError(tr('Windows 오디오 초기화 실패: 0x{v0:08X}', v0=result & 4294967295))
                 com_initialized = True
                 timer = ctypes.windll.winmm; timer.timeBeginPeriod(1)
+            stage = 'network'
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.connect((self.host, 49152)); sock.setblocking(False)
+            stage = 'input'
             self.input_rate, input_channels = endpoint_format(self.input_device, 'input')
+            stage = 'output'
             self.output_rate, output_channels = endpoint_format(self.output_device, 'output')
+            stage = 'input'
             self.capture_converter = PCMConverter(self.input_rate, 48000)
             self.microphone_ramp = GainRamp(self.input_gain)
+            stage = 'output'
             self.playback_converter = PCMConverter(48000, self.output_rate)
             if self.quality.mode == 'aac':
+                stage = 'quality'
                 self.processor = AACProcessor(self.quality)
                 self.quality_thread = threading.Thread(target=self.encode_audio, name='AAC-quality', daemon=True)
                 self.quality_thread.start()
-            with sd.InputStream(device=self.input_device, samplerate=self.input_rate, channels=input_channels,
-                                dtype='int16', blocksize=round(self.input_rate / 100), callback=self.capture), \
-                 sd.OutputStream(device=self.output_device, samplerate=self.output_rate, channels=output_channels,
-                                 dtype='int16', blocksize=round(self.output_rate / 100), callback=self.playback):
+            with ExitStack() as streams:
+                stage = 'input'
+                streams.enter_context(sd.InputStream(
+                    device=self.input_device, samplerate=self.input_rate, channels=input_channels,
+                    dtype='int16', blocksize=round(self.input_rate / 100), callback=self.capture))
+                stage = 'output'
+                streams.enter_context(sd.OutputStream(
+                    device=self.output_device, samplerate=self.output_rate, channels=output_channels,
+                    dtype='int16', blocksize=round(self.output_rate / 100), callback=self.playback))
+                stage = 'other'
                 started = next_send = time.monotonic(); last_ack = 0
                 instant_capture = self.input_rate == 48000 and self.quality.mode == 'pcm'
                 capture_ready = instant_capture
                 prime_blocks = self.quality.prime_blocks if self.quality.mode == 'aac' else 4
-                self.status = tr('보드 응답 대기')
+                self.phase, self.status = 'waiting', tr('보드 응답 대기')
                 while not self.stop_event.is_set():
                     now = time.monotonic()
                     if now >= next_send:
@@ -171,15 +197,23 @@ class HeadsetClient:
                             except BlockingIOError: break
                             if len(data) == 24 and data[:4] == b'VSA2':
                                 _, self.board_received, self.board_underruns, _, _, self.board_return_drops = struct.unpack('<4sIIIII', data)
-                                last_ack = time.monotonic(); self.status = tr('양방향 연결됨 · 기기 소리는 선택한 출력으로 재생')
+                                last_ack = time.monotonic()
+                                self.phase, self.status = 'connected', tr('양방향 연결됨 · 기기 소리는 선택한 출력으로 재생')
                             elif not self.listening.state(data): self.returns.push(data)
                     if now - max(started, last_ack) > 8:
+                        stage = 'timeout'
                         raise RuntimeError(tr('보드 응답 없음: IP·같은 네트워크·양방향 펌웨어를 확인하세요.'))
-                    if last_ack and now-last_ack>2: self.status = tr('보드 응답이 지연되고 있어요.')
-                if self.quality_error: raise RuntimeError(self.quality_error)
-                self.status = tr('연결 종료 · USB 마이크는 무음')
+                    if last_ack and now-last_ack>2:
+                        self.phase, self.status = 'delayed', tr('보드 응답이 지연되고 있어요.')
+                if self.quality_error:
+                    stage = 'quality'
+                    raise RuntimeError(self.quality_error)
+                self.phase, self.status = 'stopped', tr('연결 종료 · USB 마이크는 무음')
         except Exception as error:
-            self.status = str(error)
+            if stage == 'other' and self.phase in ('waiting', 'connected', 'delayed') and isinstance(error, OSError):
+                stage = 'network'
+            self.error_kind = stage
+            self.phase, self.status = 'error', _error_text(error)
         finally:
             self.stop_event.set()
             if self.quality_thread: self.quality_thread.join(timeout=2)

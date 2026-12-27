@@ -135,12 +135,26 @@ class QualityTests(unittest.TestCase):
                 finally:
                     codec.close()
 
+    def assert_codec_closed(self, codec):
+        for process in (codec.encoder, codec.decoder):
+            self.assertIsNotNone(process.poll())
+            for stream in (process.stdin, process.stdout, process.stderr):
+                self.assertTrue(stream.closed, repr(stream))
+        self.assertFalse(any(thread.is_alive() for thread in codec.threads))
+
+    def test_finish_flushes_audio_and_closes_pipes(self):
+        output, codec = encode(np.zeros(48000, dtype='<i2'))
+        self.assertEqual(len(output), 48000)
+        self.assert_codec_closed(codec)
+        self.assertEqual(codec.finish(), [])
+        codec.close()
+
     def test_close_ends_both_codec_processes(self):
         codec=AACProcessor(QualitySettings('aac',24000,64))
         for _ in range(20):codec.push(bytes(960))
         codec.close()
-        self.assertIsNotNone(codec.encoder.poll())
-        self.assertIsNotNone(codec.decoder.poll())
+        self.assert_codec_closed(codec)
+        codec.close()
         with self.assertRaises(RuntimeError):codec.push(bytes(960))
 
 

@@ -24,7 +24,7 @@ class LanguageTests(unittest.TestCase):
         set_language(self.old_language)
 
     def test_catalog_coverage_and_format_fields(self):
-        files=['app.py','board_setup.py','quality_dialog.py','board_status.py','client.py',
+        files=['app.py','board_setup.py','quality_dialog.py','board_status.py','client.py','bridge_model.py',
                'audio_quality.py','audio_format.py','board_link.py','firmware_bundle.py']
         for name in files:
             for node in ast.walk(ast.parse(Path(name).read_text(encoding='utf-8'))):
@@ -43,6 +43,7 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(preferred_language({}),'ko')
         with patch('i18n.locale.getlocale',return_value=('de_DE','UTF-8')):
             self.assertEqual(preferred_language({'language':'invalid'}),'en')
+            self.assertEqual(preferred_language({'language':[]}), 'en')
         set_language('ko'); status=tr('보드 응답 대기')
         set_language('en');self.assertEqual(tr(status),'Waiting for board')
         # Values, including Korean device names and braces, must never be translated.

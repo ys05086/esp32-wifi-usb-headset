@@ -191,36 +191,46 @@ class AACProcessor:
         A live stop calls close() and discards pending audio."""
         if self.closed:
             return []
-        self.encoder.stdin.close()
-        deadline = time.monotonic() + timeout
-        for thread in self.threads:
-            thread.join(max(0, deadline - time.monotonic()))
-        for proc in (self.encoder, self.decoder):
-            proc.wait(max(0.1, deadline - time.monotonic()))
-        if self.error:
-            raise RuntimeError(self.error)
-        self.closed = True
+        try:
+            self.encoder.stdin.close()
+            deadline = time.monotonic() + timeout
+            for thread in self.threads:
+                thread.join(max(0, deadline - time.monotonic()))
+            for proc in (self.encoder, self.decoder):
+                proc.wait(max(0.1, deadline - time.monotonic()))
+            if self.error:
+                raise RuntimeError(self.error)
+        finally:
+            self.close()
         with self.lock:
             # the encoder pads its last 1024-sample frame; omit that test-only tail
             del self.pending[max(0, self.input_frames - self.emitted_frames) * 2:]
         return self._blocks()
 
     def close(self):
-        """Stop both processes at once (live stop); pending audio is dropped."""
+        """Release both codecs after a flush or interrupt a live session."""
+        if self.closed:
+            return
         self.closed = True
-        for proc in (self.encoder, self.decoder):
-            for stream in (proc.stdin, proc.stdout):
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+        processes = (self.encoder, self.decoder)
+        # Let the pipe readers reach EOF before closing their file handles.
+        for proc in processes:
             if proc.poll() is None:
                 proc.kill()
-        for proc in (self.encoder, self.decoder):
+        for proc in processes:
             try:
                 proc.wait(2)
             except subprocess.TimeoutExpired:
                 pass
+        for thread in self.threads:
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=0.5)
+        for proc in processes:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
     def __del__(self):
         if not getattr(self, 'closed', True):

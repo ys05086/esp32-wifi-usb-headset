@@ -79,6 +79,9 @@ class BoardStatus:
                   'adaptive': tr('Adaptive · 피드백 없음 (실험)')}
         return tr('현재 USB 모드 · ') + labels.get(mode, tr('알 수 없음 (펌웨어 확인)'))
 
-    def report(self):
+    def report(self, host=None):
+        # A new connection may start before the next scheduled status poll.
+        if host is not None and host != self.host:
+            return {'host': host, 'checked_at_unix': None, 'status': None, 'error': None}
         return {'host': self.host, 'checked_at_unix': self.checked_at,
                 'status': self.data, 'error': self.error}

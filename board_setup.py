@@ -3,7 +3,7 @@
 Everything goes through the COM (USB-serial) port: plugging it in is the permission. Each action opens the
 port, does its work and closes it again, so a serial monitor can still use the port in between.
 """
-from i18n import tr, set_language, saved_language
+from i18n import tr, set_language, saved_language, saved_theme
 import queue
 import sys
 import threading
@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import board_link
 import firmware_bundle
+from bridge_ui import ScrollPane, card, enable_dpi, icon, install_theme, px, size_window, wrap_label
 
 MODES = {'standard': tr('Standard · Windows 호환'), 'apple': tr('Apple · 아이폰 호환 (시험한 갤럭시도)'),
          'adaptive': tr('Adaptive · 피드백 없음 (실험)')}
@@ -20,99 +21,53 @@ INSTALL_BAUD = 460800
 
 
 class SetupWindow:
-    def __init__(self, root, probe=True, language=None):
+    def __init__(self, root, probe=True, language=None, theme=None):
         set_language(language or saved_language())
-        self.modes = {key: tr(label) for key,label in MODES.items()}
+        self.modes = {key: tr(label) for key, label in MODES.items()}
         self.root = root
         self.results = queue.Queue()
         self.busy = False
         self.state = None
         self.ports = {}
         root.title(tr('ESP32 보드 설정'))
-        root.geometry('660x760')
-        root.minsize(620, 740)
-        root.configure(bg='#f5f1fa')
-        style = ttk.Style()
-        style.theme_use('clam')
-        style.configure('.', font=('맑은 고딕', 10), background='#f5f1fa', foreground='#393247')
-        style.configure('TButton', padding=5, background='#decdf2')
-        style.configure('TEntry', padding=4)
-        style.configure('TCombobox', padding=4)
-        style.configure('TLabelframe', background='#f5f1fa')
-        style.configure('TLabelframe.Label', font=('맑은 고딕', 11, 'bold'))
-        style.configure('Hint.TLabel', foreground='#766d82')
-        frame = ttk.Frame(root, padding=(22, 14))
+        palette = install_theme(root, theme or 'light')
+        size_window(root, 720, 780, min_width=530, min_height=440)
+        self.gap = px(root, 8)
+        margin = px(root, 20)
+        root.configure(bg=palette.bg)
+        frame = ttk.Frame(root, style='Page.TFrame', padding=(margin, margin, margin, self.gap))
         frame.pack(fill='both', expand=True)
-        ttk.Label(frame, text=tr('ESP32 보드 설정'), font=('맑은 고딕', 18, 'bold')).pack(anchor='w')
-        ttk.Label(frame, text=tr('보드의 COM 포트(USB-시리얼)를 이 PC에 연결하세요. 처음 설정과 펌웨어 설치를 여기서 해요.'),
-                  style='Hint.TLabel', wraplength=600, padding=(0, 2, 0, 8)).pack(anchor='w')
+        heading = ttk.Frame(frame, style='Page.TFrame')
+        heading.pack(fill='x')
+        icon(heading, 'bridge').pack(side='left', padx=(0, self.gap))
+        ttk.Label(heading, text=tr('ESP32 보드 설정'), style='Title.TLabel').pack(side='left')
+        wrap_label(frame, style='Subtitle.TLabel', text=tr(
+            '보드의 COM 포트(USB-시리얼)를 이 PC에 연결하세요. 처음 설정과 펌웨어 설치를 여기서 해요.'
+        )).pack(fill='x', pady=(self.gap // 2, self.gap * 2))
+        self.build_port(frame)
 
-        row = ttk.Frame(frame); row.pack(fill='x')
-        ttk.Label(row, text=tr('포트')).pack(side='left')
-        self.port = ttk.Combobox(row, state='readonly', width=34)
-        self.port.pack(side='left', padx=8)
-        self.port.bind('<<ComboboxSelected>>', lambda _: self.read())
-        ttk.Button(row, text=tr('다시 찾기'), command=self.find_ports).pack(side='left')
-        ttk.Button(row, text=tr('읽기'), command=self.read).pack(side='left', padx=(6, 0))
-        self.status = tk.StringVar(value='')
-        ttk.Label(frame, textvariable=self.status, wraplength=610, padding=(0, 6)).pack(anchor='w')
-
-        box = ttk.LabelFrame(frame, text=tr('보드 자체 Wi-Fi'), padding=(10, 6)); box.pack(fill='x', pady=(0, 6))
-        self.ap_ssid, self.ap_password = tk.StringVar(), tk.StringVar()
-        self.field(box, 0, tr('이름'), self.ap_ssid)
-        self.field(box, 1, tr('비밀번호'), self.ap_password, editable=True)
-        buttons = ttk.Frame(box); buttons.grid(row=1, column=2, sticky='e')
-        self.copy_button = ttk.Button(buttons, text=tr('복사'), command=self.copy_password)
-        self.copy_button.pack(side='left')
-        self.ap_button = ttk.Button(buttons, text=tr('저장'), command=self.save_ap_password)
-        self.ap_button.pack(side='left', padx=(6, 0))
-        self.new_button = ttk.Button(buttons, text=tr('무작위'), command=self.new_password)
-        self.new_button.pack(side='left', padx=(6, 0))
-        ttk.Label(box, text=tr('비밀번호는 고쳐서 저장하거나 무작위로 만들 수 있어요 (8~63자, 영문·숫자·기호). 공유기 없이 휴대폰을 이 Wi-Fi에 바로 연결하면 보드 주소는 192.168.4.1이에요.'),
-                  style='Hint.TLabel', wraplength=590).grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
-        box.columnconfigure(1, weight=1)
-
-        box = ttk.LabelFrame(frame, text=tr('공유기 Wi-Fi (2.4 GHz)'), padding=(10, 6)); box.pack(fill='x', pady=(0, 6))
-        self.wifi_ssid, self.wifi_password = tk.StringVar(), tk.StringVar()
-        ttk.Label(box, text=tr('이름')).grid(row=0, column=0, sticky='w')
-        ttk.Entry(box, textvariable=self.wifi_ssid).grid(row=0, column=1, sticky='ew', padx=8, pady=3)
-        ttk.Label(box, text=tr('비밀번호')).grid(row=1, column=0, sticky='w')
-        ttk.Entry(box, textvariable=self.wifi_password, show='•').grid(row=1, column=1, sticky='ew', padx=8, pady=3)
-        buttons = ttk.Frame(box); buttons.grid(row=0, column=2, rowspan=2)
-        self.wifi_button = ttk.Button(buttons, text=tr('저장'), command=self.save_wifi)
-        self.wifi_button.pack(fill='x')
-        self.forget_button = ttk.Button(buttons, text=tr('지우기'), command=self.forget_wifi)
-        self.forget_button.pack(fill='x', pady=(4, 0))
-        self.router = tk.StringVar()
-        ttk.Label(box, textvariable=self.router, wraplength=590).grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
-        box.columnconfigure(1, weight=1)
-
-        box = ttk.LabelFrame(frame, text=tr('USB 모드'), padding=(10, 6)); box.pack(fill='x', pady=(0, 6))
-        self.mode = ttk.Combobox(box, state='readonly', values=list(self.modes.values()))
-        self.mode.grid(row=0, column=0, sticky='ew')
-        self.mode_button = ttk.Button(box, text=tr('저장'), command=self.save_mode)
-        self.mode_button.grid(row=0, column=1, padx=(8, 0))
-        self.mode_note = tk.StringVar()
-        ttk.Label(box, textvariable=self.mode_note, style='Hint.TLabel', wraplength=590).grid(
-            row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
-        box.columnconfigure(0, weight=1)
-
-        box = ttk.LabelFrame(frame, text=tr('펌웨어'), padding=(10, 6)); box.pack(fill='x')
-        self.versions = tk.StringVar()
-        ttk.Label(box, textvariable=self.versions, wraplength=590).grid(row=0, column=0, columnspan=3, sticky='w')
-        self.reset_settings = tk.BooleanVar()
-        ttk.Checkbutton(box, text=tr('설정도 초기화 (새 보드 비밀번호, 공유기·USB 모드 지움)'),
-                        variable=self.reset_settings).grid(row=1, column=0, sticky='w', pady=6)
-        self.folder_button = ttk.Button(box, text=tr('폴더 고르기…'), command=self.pick_folder)
-        self.folder_button.grid(row=1, column=1, padx=6)
-        self.install_button = ttk.Button(box, text=tr('펌웨어 설치'), command=self.install)
-        self.install_button.grid(row=1, column=2)
-        self.progress = ttk.Progressbar(box, maximum=1.0)
-        self.progress.grid(row=2, column=0, columnspan=3, sticky='ew')
-        self.progress_text = tk.StringVar()
-        ttk.Label(box, textvariable=self.progress_text, style='Hint.TLabel', wraplength=590).grid(
-            row=3, column=0, columnspan=3, sticky='w', pady=(4, 0))
-        box.columnconfigure(0, weight=1)
+        # Separate infrequent firmware actions from everyday settings. Keep the
+        # selected port and the outcome of every action visible above both tabs.
+        style = ttk.Style(root)
+        style.configure('Setup.TNotebook', background=palette.bg, bordercolor=palette.bg,
+                        lightcolor=palette.bg, darkcolor=palette.bg)
+        style.configure('Setup.TNotebook.Tab', padding=(margin, self.gap), background=palette.bg,
+                        foreground=palette.muted, bordercolor=palette.line, focuscolor=palette.accent,
+                        lightcolor=palette.bg, darkcolor=palette.bg)
+        style.map('Setup.TNotebook.Tab', padding=[('selected', (margin, self.gap))],
+                  background=[('selected', palette.lavender), ('active', palette.hover)],
+                  foreground=[('selected', palette.accent), ('active', palette.text)],
+                  bordercolor=[('focus', palette.accent), ('selected', palette.border)])
+        tabs = ttk.Notebook(frame, style='Setup.TNotebook')
+        tabs.pack(fill='both', expand=True, pady=(self.gap * 2, 0))
+        settings, firmware = ScrollPane(tabs), ScrollPane(tabs)
+        tabs.add(settings, text='Wi-Fi  ·  USB')
+        tabs.add(firmware, text=tr('펌웨어'))
+        tabs.enable_traversal()
+        self.build_board_wifi(settings.body)
+        self.build_router(settings.body)
+        self.build_usb(settings.body)
+        self.build_firmware(firmware.body)
 
         self.bundle = self.bundle_error = None
         try:
@@ -126,10 +81,105 @@ class SetupWindow:
             self.find_ports()
         root.after(100, self.poll)
 
-    def field(self, box, row, label, variable, editable=False):
-        ttk.Label(box, text=label).grid(row=row, column=0, sticky='w')
-        ttk.Entry(box, textvariable=variable, state='normal' if editable else 'readonly', font=('Consolas', 11)).grid(
-            row=row, column=1, sticky='ew', padx=8, pady=3)
+    def build_port(self, frame):
+        box = card(frame, padding=12)
+        box.pack(fill='x')
+        box.columnconfigure(1, weight=1)
+        ttk.Label(box, text=tr('포트'), style='Section.TLabel').grid(row=0, column=0, sticky='w')
+        self.port = ttk.Combobox(box, state='readonly', width=12)
+        self.port.grid(row=0, column=1, sticky='ew', padx=self.gap)
+        self.port.bind('<<ComboboxSelected>>', self.select_port)
+        self.refresh_button = ttk.Button(box, text=tr('다시 찾기'), command=self.find_ports)
+        self.refresh_button.grid(row=0, column=2)
+        self.read_button = ttk.Button(box, text=tr('읽기'), style='Primary.TButton', command=self.read)
+        self.read_button.grid(row=0, column=3, padx=(self.gap, 0))
+        self.status = tk.StringVar()
+        wrap_label(box, textvariable=self.status).grid(
+            row=1, column=0, columnspan=4, sticky='ew', pady=(self.gap, 0))
+
+    def section(self, frame, title):
+        box = card(frame, padding=12)
+        box.pack(fill='x', pady=(self.gap, 0))
+        box.columnconfigure(1, weight=1)
+        ttk.Label(box, text=title, style='Section.TLabel').grid(row=0, column=0, columnspan=3, sticky='w')
+        return box
+
+    def field(self, box, row, label, variable, **options):
+        ttk.Label(box, text=label).grid(row=row, column=0, sticky='w', pady=(self.gap, 0))
+        entry = ttk.Entry(box, textvariable=variable, width=10, **options)
+        entry.grid(row=row, column=1, sticky='ew', padx=(self.gap, 0), pady=(self.gap, 0))
+        return entry
+
+    def build_board_wifi(self, frame):
+        box = self.section(frame, tr('보드 자체 Wi-Fi'))
+        self.ap_ssid, self.ap_password = tk.StringVar(), tk.StringVar()
+        self.field(box, 1, tr('이름'), self.ap_ssid, state='readonly').grid_configure(columnspan=2)
+        self.password_entry = self.field(box, 2, tr('비밀번호'), self.ap_password, show='•')
+        self.reveal = tk.BooleanVar()
+        ttk.Checkbutton(box, text=tr('비밀번호 표시'), variable=self.reveal,
+                        command=self.show_password).grid(row=0, column=1, columnspan=2, sticky='e')
+        buttons = ttk.Frame(box)
+        buttons.grid(row=2, column=2, sticky='e', padx=(self.gap, 0), pady=(self.gap, 0))
+        self.copy_button = ttk.Button(buttons, text=tr('복사'), style='Compact.TButton', command=self.copy_password)
+        self.copy_button.pack(side='left')
+        self.new_button = ttk.Button(buttons, text=tr('무작위'), style='Compact.TButton', command=self.new_password)
+        self.new_button.pack(side='left', padx=(self.gap, 0))
+        self.ap_button = ttk.Button(buttons, text=tr('저장'), style='Compact.TButton', command=self.save_ap_password)
+        self.ap_button.pack(side='left', padx=(self.gap, 0))
+        wrap_label(box, style='Hint.TLabel', text=tr(
+            '비밀번호는 고쳐서 저장하거나 무작위로 만들 수 있어요 (8~63자, 영문·숫자·기호). 공유기 없이 휴대폰을 이 Wi-Fi에 바로 연결하면 보드 주소는 192.168.4.1이에요.'
+        )).grid(row=3, column=0, columnspan=3, sticky='ew', pady=(self.gap, 0))
+
+    def show_password(self):
+        self.password_entry.configure(show='' if self.reveal.get() else '•')
+
+    def build_router(self, frame):
+        box = self.section(frame, tr('공유기 Wi-Fi (2.4 GHz)'))
+        self.wifi_ssid, self.wifi_password = tk.StringVar(), tk.StringVar()
+        self.field(box, 1, tr('이름'), self.wifi_ssid)
+        self.field(box, 2, tr('비밀번호'), self.wifi_password, show='•')
+        self.forget_button = ttk.Button(box, text=tr('지우기'), style='Compact.TButton', command=self.forget_wifi)
+        self.forget_button.grid(row=1, column=2, sticky='ew', padx=(self.gap, 0), pady=(self.gap, 0))
+        self.wifi_button = ttk.Button(box, text=tr('저장'), style='Compact.TButton', command=self.save_wifi)
+        self.wifi_button.grid(row=2, column=2, sticky='ew', padx=(self.gap, 0), pady=(self.gap, 0))
+        self.router = tk.StringVar()
+        wrap_label(box, textvariable=self.router).grid(
+            row=3, column=0, columnspan=2, sticky='ew', pady=(self.gap, 0))
+        self.copy_address_button = ttk.Button(box, text=tr('주소 복사'), style='Compact.TButton',
+                                              command=self.copy_address)
+        self.copy_address_button.grid(row=3, column=2, sticky='ew', padx=(self.gap, 0), pady=(self.gap, 0))
+
+    def build_usb(self, frame):
+        box = self.section(frame, tr('USB 모드'))
+        self.mode = ttk.Combobox(box, state='readonly', values=list(self.modes.values()), width=14)
+        self.mode.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(self.gap, 0))
+        self.mode_button = ttk.Button(box, text=tr('저장'), style='Compact.TButton', command=self.save_mode)
+        self.mode_button.grid(row=1, column=2, padx=(self.gap, 0), pady=(self.gap, 0))
+        self.mode_note = tk.StringVar()
+        wrap_label(box, textvariable=self.mode_note, style='Hint.TLabel').grid(
+            row=2, column=0, columnspan=3, sticky='ew', pady=(self.gap, 0))
+
+    def build_firmware(self, frame):
+        box = self.section(frame, tr('펌웨어'))
+        self.versions = tk.StringVar()
+        wrap_label(box, textvariable=self.versions).grid(
+            row=1, column=0, columnspan=3, sticky='ew', pady=(self.gap, self.gap * 2))
+        wrap_label(box, style='Hint.TLabel', text=tr(
+            '설치 중에는 소리가 끊깁니다. 보드가 다시 시작될 때까지 케이블을 연결해 두세요.'
+        )).grid(row=2, column=0, columnspan=3, sticky='ew')
+        self.reset_settings = tk.BooleanVar()
+        self.reset_check = ttk.Checkbutton(box, text=tr('설정도 초기화 (새 보드 비밀번호, 공유기·USB 모드 지움)'),
+                                          variable=self.reset_settings)
+        self.reset_check.grid(row=3, column=0, columnspan=3, sticky='w', pady=self.gap * 2)
+        self.folder_button = ttk.Button(box, text=tr('폴더 고르기…'), command=self.pick_folder)
+        self.folder_button.grid(row=4, column=1, sticky='e', padx=(0, self.gap))
+        self.install_button = ttk.Button(box, text=tr('펌웨어 설치'), style='Primary.TButton', command=self.install)
+        self.install_button.grid(row=4, column=2)
+        self.progress = ttk.Progressbar(box, maximum=1.0)
+        self.progress.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(self.gap * 2, self.gap))
+        self.progress_text = tk.StringVar()
+        wrap_label(box, textvariable=self.progress_text, style='Hint.TLabel').grid(
+            row=6, column=0, columnspan=3, sticky='ew')
 
     # --- background work: one job at a time, results back on the Tk thread
 
@@ -180,6 +230,21 @@ class SetupWindow:
 
     # --- actions
 
+    def clear_board(self):
+        # A password and reset choice belong only to the previously selected port.
+        self.state = None
+        for field in (self.ap_ssid, self.ap_password, self.wifi_ssid, self.wifi_password, self.mode):
+            field.set('')
+        self.reveal.set(False)
+        self.show_password()
+        self.reset_settings.set(False)
+        self.progress['value'] = 0
+        self.progress_text.set('')
+
+    def select_port(self, _):
+        self.clear_board()
+        self.read()
+
     def find_ports(self):
         try:
             found = board_link.list_ports()
@@ -190,7 +255,9 @@ class SetupWindow:
         known = {label for _, label, chip in found if chip}
         self.port['values'] = list(self.ports)
         if self.port.get() not in self.ports:
+            self.clear_board()
             self.port.set(next(iter(self.ports), ''))
+        self.show()
         if not found:
             self.status.set(tr('COM 포트가 없어요. 보드의 COM 쪽 단자를 데이터 케이블로 연결하세요.'))
         elif self.port.get() in known:
@@ -219,13 +286,17 @@ class SetupWindow:
 
     def show(self):
         s = self.state
-        if s and s.get('wifi_ssid'):
-            self.router.set(tr('연결됨 · 보드 주소 {v0}  ← PC 앱과 휴대폰 앱에 이 주소를 넣으세요', v0=s['router_ip']) if s.get('wifi_connected')
-                            else tr("'{v0}'에 연결 중이거나 연결 실패 · 이름과 비밀번호를 확인하세요", v0=s['wifi_ssid']))
-        elif s:
-            self.router.set(tr('저장된 공유기가 없어요. 휴대폰을 보드 Wi-Fi에 바로 연결해 쓸 수도 있어요.'))
+        if s and s.get('wifi_connected') and s.get('router_ip'):
+            self.router.set(tr('연결됨 · 보드 주소 {v0}  ← PC 앱과 휴대폰 앱에 이 주소를 넣으세요', v0=s['router_ip']))
+            self.copy_address_button.grid()
         else:
-            self.router.set('')
+            self.copy_address_button.grid_remove()
+            if s and s.get('wifi_ssid'):
+                self.router.set(tr("'{v0}'에 연결 중이거나 연결 실패 · 이름과 비밀번호를 확인하세요", v0=s['wifi_ssid']))
+            elif s:
+                self.router.set(tr('저장된 공유기가 없어요. 휴대폰을 보드 Wi-Fi에 바로 연결해 쓸 수도 있어요.'))
+            else:
+                self.router.set('')
         if s and s.get('usb_mode') != s.get('usb_mode_saved'):
             self.mode_note.set(tr('지금은 {v0} · 보드의 USB와 COM 케이블을 모두 뺐다 꽂으면 저장한 모드로 바뀌어요.', v0=MODES.get(s.get('usb_mode'), '?').split(' ·')[0]))
         else:
@@ -237,16 +308,27 @@ class SetupWindow:
         else:
             self.versions.set(tr('설치할 펌웨어: 없음 · {v0} · 지금 보드: {v1}', v0=self.bundle_error, v1=board))
         ready = not self.busy and bool(s)
-        for button in (self.copy_button, self.ap_button, self.new_button, self.wifi_button, self.forget_button,
-                       self.mode_button):
+        for button in (self.copy_button, self.copy_address_button, self.ap_button, self.new_button,
+                       self.wifi_button, self.forget_button, self.mode_button):
             button.configure(state='normal' if ready else 'disabled')
-        self.install_button.configure(state='normal' if not self.busy and self.bundle else 'disabled')
-        self.folder_button.configure(state='disabled' if self.busy else 'normal')
+        self.port.configure(state='disabled' if self.busy else 'readonly')
+        for control in (self.refresh_button, self.folder_button, self.reset_check):
+            control.configure(state='disabled' if self.busy else 'normal')
+        selected = not self.busy and self.port.get() in self.ports
+        self.read_button.configure(state='normal' if selected else 'disabled')
+        self.install_button.configure(state='normal' if selected and self.bundle else 'disabled')
 
     def copy_password(self):
         self.root.clipboard_clear()
         self.root.clipboard_append(self.ap_password.get())
         self.status.set(tr('보드 Wi-Fi 비밀번호를 복사했어요.'))
+
+    def copy_address(self):
+        if not self.state or not self.state.get('router_ip'):
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.state['router_ip'])
+        self.status.set(tr('보드 주소를 복사했어요.'))
 
     def changed(self, message):
         def done(state, error):
@@ -265,7 +347,8 @@ class SetupWindow:
         if self.state and password == self.state.get('ap_password'):
             self.status.set(tr('보드 Wi-Fi 비밀번호가 그대로예요. 칸에서 고친 뒤 저장하세요.'))
             return
-        text = tr('보드 Wi-Fi 비밀번호를 "{v0}"로 바꿀까요?\n보드 Wi-Fi에 바로 연결해 쓰던 휴대폰과 PC는 새 비밀번호로 다시 연결해야 해요.', v0=password)
+        text = tr('보드 Wi-Fi 비밀번호를 "{v0}"로 바꿀까요?\n보드 Wi-Fi에 바로 연결해 쓰던 휴대폰과 PC는 새 비밀번호로 다시 연결해야 해요.',
+                  v0=password if self.reveal.get() else '••••••••')
         if len(password) < 10:
             text += tr('\n\n10자보다 짧으면 근처에서 추측하기 쉬워요.')
         if not messagebox.askyesno(tr('보드 Wi-Fi 비밀번호'), text, parent=self.root):
@@ -294,7 +377,14 @@ class SetupWindow:
         def done(state, error):
             self.changed(tr("'{v0}'를 저장했어요. 연결되면 보드 주소가 나타나요.", v0=ssid))(state, error)
             if not error:
-                self.root.after(6000, lambda: self.read(quiet=True))   # the address appears once it has joined
+                # Recheck the new address only if this board is still selected.
+                port = self.port.get()
+
+                def refresh_address():
+                    if self.port.get() == port and self.state:
+                        self.read(quiet=True)
+
+                self.root.after(6000, refresh_address)
         self.run(tr('공유기 설정을 저장하는 중…'), self.with_link(lambda link: link.set(wifi_ssid=ssid, wifi_password=password)), done)
 
     def forget_wifi(self):
@@ -367,9 +457,10 @@ class SetupWindow:
 
 
 def main():
+    enable_dpi()
     root = tk.Tk()
-    language=sys.argv[2] if len(sys.argv)==3 and sys.argv[1]=='--language' else None
-    SetupWindow(root,language=language)
+    language = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == '--language' else None
+    SetupWindow(root, language=language, theme=saved_theme())
     root.mainloop()
 
 
@@ -377,9 +468,12 @@ if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--self-test':
         import json
         from pathlib import Path
+        enable_dpi()
         root = tk.Tk(); root.withdraw()
-        window = SetupWindow(root, probe=False); root.update_idletasks()
-        report = {'ok': True, 'requested_height': root.winfo_reqheight(), 'bundle': bool(window.bundle),
+        theme = saved_theme()
+        window = SetupWindow(root, probe=False, theme=theme)
+        root.update_idletasks()
+        report = {'ok': True, 'theme': theme, 'requested_height': root.winfo_reqheight(), 'bundle': bool(window.bundle),
                   'bundle_version': window.bundle.version if window.bundle else None, 'bundle_error': window.bundle_error}
         Path(sys.argv[2]).write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
         root.destroy()
