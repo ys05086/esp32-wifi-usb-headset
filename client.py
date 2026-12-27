@@ -46,6 +46,7 @@ class HeadsetClient:
         self.input_gain = self.output_gain = 1.0
         self.microphone_ramp = GainRamp()
         self.input_clipped_samples = 0
+        self.mic_peaks = None  # UI attaches a bounded deque only while the meter is visible.
         self.mic_muted = self.return_muted = False
         self.phase = 'starting'
         self.error_kind = None
@@ -84,6 +85,9 @@ class HeadsetClient:
             # The callback may resume before the sender after a PC suspension.
             # Clear the old microphone tail before publishing any fresh block.
             self.capture_converter.clear()
+            peaks = self.mic_peaks
+            if peaks is not None:
+                peaks.clear()
             for _ in range(self.captured.qsize()):
                 try: self.captured.get_nowait()
                 except queue.Empty: break
@@ -91,7 +95,14 @@ class HeadsetClient:
         self.last_capture = now
         mono = data.astype(np.int32).mean(axis=1)
         mono = self.microphone_ramp.apply(mono, self.input_gain, self.input_rate)
-        self.input_clipped_samples += int(np.count_nonzero((mono < -32768) | (mono > 32767)))
+        clipped = int(np.count_nonzero((mono < -32768) | (mono > 32767)))
+        self.input_clipped_samples += clipped
+        peaks = self.mic_peaks
+        if peaks is not None and not self.mic_muted and mono.size:
+            # Publish only a level, never a reference to the audio or a Tk widget.
+            peak = float(np.abs(mono).max())
+            # -32768 is valid PCM16, +32768 is already clipped.
+            peaks.append(max(32769.0, peak) if clipped else peak)
         self.capture_converter.push(mono)
         while True:
             block = self.capture_converter.pop(480)

@@ -24,7 +24,7 @@ class LanguageTests(unittest.TestCase):
         set_language(self.old_language)
 
     def test_catalog_coverage_and_format_fields(self):
-        files=['app.py','board_setup.py','quality_dialog.py','board_status.py','client.py','bridge_model.py',
+        files=['app.py','board_setup.py','quality_dialog.py','board_status.py','client.py','bridge_model.py','mic_wave.py',
                'audio_quality.py','audio_format.py','board_link.py','firmware_bundle.py']
         for name in files:
             for node in ast.walk(ast.parse(Path(name).read_text(encoding='utf-8'))):
@@ -80,7 +80,9 @@ class LanguageTests(unittest.TestCase):
                         ui.language.set('English');ui.change_language()
                 finally:ui.client=None;ui.close()
                 root=tk.Tk();root.withdraw();ui=app.App(root)
-                try:self.assertEqual(ui.language.get(),'English')
+                try:
+                    root.update_idletasks()
+                    self.assertEqual(ui.language.get(),'English')
                 finally:ui.close()
 
     def test_english_setup_and_quality_windows_have_no_korean_captions(self):
@@ -104,7 +106,11 @@ class LanguageTests(unittest.TestCase):
             texts(root)
             show_quality(root,QualitySettings('aac'),False,lambda value:None)
             root.update_idletasks();texts(root)
-        finally:root.destroy()
+        finally:
+            # Stop the setup poll before the next Tk test processes events.
+            for timer in root.tk.splitlist(root.tk.call('after', 'info')):
+                root.after_cancel(timer)
+            root.destroy()
 
 
 if __name__=='__main__':unittest.main()

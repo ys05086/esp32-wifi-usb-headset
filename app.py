@@ -35,6 +35,7 @@ from bridge_ui import (DevicePicker, ScrollPane, card, enable_dpi, icon, install
 from client import HeadsetClient
 from i18n import LANGUAGES, WidgetText, get_language, preferred_language, set_language, tr
 from microphone_level import MAX_MICROPHONE_PERCENT, microphone_db, microphone_percent
+from mic_wave import MicWave
 from protocol import slider_db, slider_position
 from quality_dialog import show_quality
 from studio_scale import StudioScale
@@ -263,7 +264,7 @@ class App:
         self.gain_note.pack(side='left', fill='x', expand=True)
         ttk.Button(row, text=tr('100%로'), style='Compact.TButton',
                    command=self.reset_microphone_volume).pack(side='right', padx=(gap, 0))
-        ttk.Separator(page).pack(fill='x', pady=(gap * 2, 0))
+        ttk.Separator(page).pack(fill='x', pady=(gap, 0))
         self.volume_scale, self.output_mute = self.channel(
             page, tr('기기 소리'), self.volume_label, self.deafen, self.volume, 100, self.volume_moved)
         self.listen_note = wrap_label(page, style='Hint.TLabel')
@@ -272,11 +273,14 @@ class App:
     def channel(self, parent, title, value, muted, variable, maximum, command):
         gap = self.gap
         row = ttk.Frame(parent)
-        row.pack(fill='x', pady=(gap * 2, gap))
+        row.pack(fill='x', pady=gap)
         ttk.Label(row, text=title, style='Section.TLabel').pack(side='left')
         mute = ttk.Checkbutton(row, style='Mute.TCheckbutton', variable=muted, command=self.controls)
         mute.pack(side='right')
         ttk.Label(row, textvariable=value, style='Value.TLabel').pack(side='right', padx=gap * 2)
+        if variable is self.mic_volume:
+            self.mic_wave = MicWave(parent)
+            self.mic_wave.pack(fill='x', pady=(0, gap // 2))
         scale = StudioScale(parent, variable, maximum, command)
         scale.pack(fill='x')
         row = ttk.Frame(parent)
@@ -423,6 +427,7 @@ class App:
             self.client.output_gain = self.volume.get() / 100
             self.client.input_gain = microphone_percent(self.mic_volume.get()) / 100
         self.controls_for_language()
+        self.update_wave()
 
     def show_microphone_volume(self):
         percent = microphone_percent(self.mic_volume.get())
@@ -599,6 +604,12 @@ class App:
             self.controls_for_language()
         self.show_level()
         self.update_metrics(active)
+        self.update_wave()
+
+    def update_wave(self):
+        c = self.client
+        visible = self.panel == 0 and getattr(c, 'active', False) and not c.stop_event.is_set()
+        self.mic_wave.watch(c if visible else None, self.mute.get())
 
     def controls_for_language(self):
         for button, muted in [(self.input_mute, self.mute), (self.output_mute, self.deafen)]:
@@ -678,6 +689,7 @@ class App:
         return '\n\n'.join(lines)
 
     def close(self):
+        self.mic_wave.watch(None, False)
         if self.poll_after is not None:
             self.root.after_cancel(self.poll_after)
         if self.client:
