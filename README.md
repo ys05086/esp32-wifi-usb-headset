@@ -25,6 +25,16 @@ Screenshots show the real English UI with example addresses, devices, Wi-Fi cred
 
 The Windows programs support **English and 한국어**. Choose a language at the top right of Audio Bridge; it changes immediately without interrupting audio and is saved for the next launch. The first launch follows the Windows locale (Korean for a Korean locale, English otherwise). Audio quality dialogs, connection details and board setup opened from the app use the selected language. Reopen an already open board setup window to apply a new language. Device names stay as reported by Windows. Both the [firmware installation guide](FIRMWARE_INSTALL.md) and the steps below use the English UI labels.
 
+## Windows app update · 2026-12-27
+
+If your board already runs duplex firmware, **update the PC app only**. The wire format stays at 48 kHz PCM16 and the default playback buffer stays at 80 ms. Extract the new build into a separate folder and copy your previous `settings.json` into it to keep your devices and preferences.
+
+- [Playback and sending](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2014a6e46221d93b80289e0f87ed5c246fb367d9) now follow packet deadlines more closely. The player no longer declares the next packet missing one block early during normal playback. The microphone sender uses a high-resolution clock and spaces out packets after a short stall.
+- [Device selection and themes](https://github.com/ys05086/esp32-wifi-usb-headset/commit/f7327392a000f0c0c2306bac2802d9fe41b0b1c0) persist across launches. If your saved headphones are missing, the app asks you to choose an output. Switch to [dark mode](docs/images/audio-bridge-dark-en.png) at the top right.
+- The app limits NumPy's OpenBLAS workers to [reduce committed memory at startup](https://github.com/ys05086/esp32-wifi-usb-headset/commit/a80c588ee8c6153208bcf2070dcfc619d9f784e6). Recording and playback keep their own threads.
+
+[Choosing a buffer](#playback-buffer-and-diagnostics) · [Before and after](#buffer-test-results) · [Windows builds](https://github.com/ys05086/esp32-wifi-usb-headset/actions/workflows/windows.yml)
+
 ## What you need
 
 - An **ESP32-S3-N16R8** board (16 MB flash). It was tested on a board with separate **COM** (flashing and logs) and **USB/OTG** (audio) ports.
@@ -62,7 +72,7 @@ The code and documentation written for this repository are under the [MIT Licens
 
 ## ESP32 Audio Bridge in detail
 
-Under **Audio routing**, each list shows the device name and driver API (WASAPI, MME, DirectSound, WDM-KS, etc.). Numbers distinguish duplicate names. WASAPI devices appear first. Virtual cables available only through other APIs are also selectable. To keep your previous settings, copy `settings.json` from the old app folder into the new one.
+Under **Audio routing**, each list shows the device name and driver API (WASAPI, MME, DirectSound, WDM-KS, etc.). Numbers distinguish duplicate names. WASAPI devices appear first. Virtual cables available only through other APIs are also selectable.
 
 - Choose **Dark mode** or **Light mode** at the top right to switch themes during a session. The app remembers your choice and applies it to newly opened quality and board setup windows. [Dark mode preview](docs/images/audio-bridge-dark-en.png)
 - Input and output choices are saved immediately, even if you quit before connecting. On first launch, choose **Headphone output** if multiple outputs are available.
@@ -71,15 +81,32 @@ Under **Audio routing**, each list shows the device name and driver API (WASAPI,
 - The app checks the PC device list again before connecting. Two consecutive failed activity checks on the same stream end the session and identify the affected input or output. Reconnect the device, refresh the list and confirm your selections. A driver that still reports an active stream can mask silence.
 - **Volume** and **Diagnostics** remain available while connected. Press **Disconnect** before changing the address, devices, playback buffer or audio quality. In narrow windows the tabs move below the devices. With a tab in focus, use the left and right arrow keys to switch tabs.
 
-Under **Latency & quality**, set **Playback buffer** to 40, 80 or 120 ms before connecting. The default is 80 ms. A larger buffer absorbs more late packets at the cost of delay. Late packets are put back in order up to their play deadline, and playback resumes right after a single underrun. A longer gap refills the buffer, and data older than 300 ms is dropped. The app follows the incoming stream rate and adjusts how many frames it consumes to keep the listening buffer bounded. The firmware has its own correction for the microphone direction. This reduces clock-drift accumulation but does not guarantee dropout-free audio.
+### Playback buffer and diagnostics
+
+Disconnect, open **Latency & quality → Playback buffer**, choose a value and reconnect. Change one setting at a time to compare delay and dropouts.
+
+| Playback buffer | When to use it |
+|---|---|
+| **80 ms** | Start here with Original PCM. This is the default. |
+| **40 ms** | Try a shorter delay if the Missed and Underruns counters stay steady. |
+| **120 ms** | Try this if device audio cuts out and Underruns keeps increasing. Expect more delay. |
+
+This setting affects only audio coming from the device to the PC. The app accepts reordered packets until their playback deadline and corrects for differences between the device and PC clocks. After more than 300 ms without valid return packets, it clears the old audio and refills the buffer.
 
 At the bottom, **Received** counts packets accepted by the PC, **Missed** counts packets skipped at their playback deadline and **Underruns** counts how often the PC ran short of playback data. **Board underruns** in **Diagnostics** concerns the microphone path in the other direction.
 
 **Diagnostics** distinguishes microphone queue overflow, stale audio, queue trimming and blocked UDP sends. The sender spaces out packets after a short scheduling delay. A longer stall or a persistently full queue can cause the app to drop blocks to limit accumulated delay. You may hear a gap. Missing return packets play as silence.
 
-Run `python -B tools/stress_playback.py --drift-seconds 600` to exercise the PC playback callback with synthetic packets at all three buffer settings. It uses virtual time and opens no streams or sockets. The reported queue depth excludes the Wi-Fi link, USB, driver and board delays.
-
 Once you start a session, **Save diagnostics** in **Diagnostics** saves a JSON report with device names, board address, sample rates, packet arrival gaps, reordering, underruns, device errors and board counters. It records no audio. The last session's counters remain available after disconnection until you start another session. Zero errors do not guarantee clean USB audio on the board.
+
+<details>
+<summary>View the Diagnostics tab with sample devices and counters</summary>
+
+![Connection details with PC audio errors and send and receive counters](docs/images/audio-diagnostics-en.png)
+
+</details>
+
+### Volume and USB mode
 
 Under **Volume**, adjust or **Mute** the **Microphone** and **Device audio** channels independently. With a slider in focus, use the arrow keys for small adjustments and `Home` or `End` for the minimum or maximum.
 
@@ -128,7 +155,7 @@ python -m PyInstaller --noconfirm --windowed --onedir --name ESP32BoardSetup --c
 
 The setup program installs firmware through the ESP32-S3's own ROM download mode (`esp_rom.py`): it resets the board into download mode with DTR/RTS, writes the bootloader, partition table and app (compressed, falling back to plain writes), checks each region by MD5 and resets into the new firmware. The settings partition in between is left alone unless you tick the reset option. It uploads no flasher stub. Settings use text commands on the same COM port (`@get`, `@set {json}`, `@new-password`, `@reboot`, `@help`), so a serial monitor works too.
 
-`app.py --self-test REPORT.json` creates a hidden window, saves input and output device counts and exits, without recording or playing.
+`python app.py --self-test REPORT.json` checks all three tabs and enumerates audio devices in a hidden window. It reports the theme, whether the saved output was restored, and the audio quality settings. It opens no audio streams and does not poll the board.
 
 ### Offline UI previews
 
@@ -148,6 +175,19 @@ On Windows, `--capture` saves just the window's client area and exits. It requir
 ### Audio device test
 
 `app.py --audio-self-test REPORT.json` briefly opens the saved devices on the real worker threads and checks sending against a local UDP test server. The output is silent; nothing is saved or sent to a board. On Windows the worker threads initialize COM before WASAPI and release it after the stream closes.
+
+## Buffer test results
+
+The same synthetic packets went through the PC playback callback before (`a80c588`) and after (`2014a6e`) the update. Each block represents 10 ms of audio. All 99 regression tests passed locally on Windows at `2014a6e`.
+
+| Test | Before | After |
+|---|---:|---:|
+| Five packets arrive 5 ms before playback at each of three buffer settings | 15 silent blocks | 0 silent blocks |
+| 40 ms buffer, sender clock 2% slower for 10 simulated minutes | 4 underruns | 0 underruns |
+| 40 ms buffer, bursts of delay up to 60 ms | 4 silent blocks | 3 silent blocks |
+| Five packets intentionally omitted | 5 silent blocks per setting | 5 silent blocks per setting |
+
+Large delays and missing packets can still cause audible gaps. These checks do not measure live call latency or perceived quality. Run `python -B tools/stress_playback.py --drift-seconds 600` to repeat the [playback tests](tools/stress_playback.py) in virtual time without opening streams or sockets.
 
 ## What is tested
 

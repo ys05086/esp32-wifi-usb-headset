@@ -35,5 +35,14 @@ the client, 2: the phone sets a volume), changes (UInt32, from either side), the
 Clients that do not know VSV1 can drop it.
 
 ACK: `<4sIIIII`, magic VSA2, total mic packets received, USB mic underruns, queued mic frames, return packets sent, return packets dropped.
-The PC primes playback with 40, 80 (default) or 120 ms of audio. After more than 300 ms without valid return packets it clears queued speech and resets the playback converter. This is receiver behavior and does not change the wire format.
 Only a stopped/expired owner can be replaced by another endpoint. Use headphones to prevent acoustic feedback.
+
+## Windows client timing
+
+The [Windows buffer update](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2014a6e46221d93b80289e0f87ed5c246fb367d9) keeps the duplex-v1 headers, sequence numbers and PCM format. These timing choices are local to the PC.
+
+- **Microphone to board.** The PC schedules one 480-frame packet every 10 ms on a high-resolution clock. After a scheduling delay of up to 30 ms, it schedules catch-up sends at least 5 ms apart. Longer delays or a persistently full queue can cause the sender to discard old microphone blocks.
+- **Board to headphones.** Playback starts with 40, 80 (default) or 120 ms buffered. At matched rates the player reads one block at a time, leaving the next packet eligible for reordering. It ignores duplicates and uses silence for missing audio. Clock correction can consume slightly more or fewer frames per block.
+- **Recovery.** Three consecutive empty reads trigger a refill. After more than 300 ms without valid return packets, the PC discards queued audio and clears the playback converter. The PC playback setting affects only the return direction.
+
+See [buffer test results](README.md#buffer-test-results) for the synthetic timing checks and their limits.

@@ -8,6 +8,8 @@
 
 출력은 장치 이름과 드라이버를 함께 대조한다. 첫 실행에서 선택지가 여러 개이거나 이전 출력을 확인할 수 없으면 직접 선택한다. 이름과 드라이버가 같은 출력 여러 개를 구별하던 번호는 재시작 후 달라질 수 있다. 이런 경우 목록에서 다시 선택한다.
 
+연결 버튼을 누르면 앱이 장치 목록을 다시 확인한다. 연결 중에는 약 0.5초마다 입력과 출력 스트림을 각각 검사한다. 같은 방향에서 비활성 상태나 조회 실패가 두 번 연속 확인되면 연결을 종료한다. 장치를 다시 꽂은 뒤 `F5`를 눌러 마이크와 헤드폰을 확인하고 **다시 연결**을 누른다.
+
 ### 표시값 해석
 
 | 표시 | 의미 | 확인할 사항 |
@@ -17,9 +19,15 @@
 | 듣기 버퍼 | 재생 시작 전 목표치 40 / 80 / 120 ms | 기본값은 80 ms다. 재생 대기와 비교한다. |
 | 재생 대기 | PC 수신 버퍼의 현재 블록 수 × 10 ms | USB, 드라이버, Wi-Fi, 보드 처리 등을 포함한 전체 경로는 별도 측정이 필요하다. |
 | 재생 시 누락 / 버퍼 부족 | 재생 기한을 넘겨 건너뛴 패킷 수 / 재생할 데이터가 바닥난 구간 수 | 순서가 바뀌었어도 기한 안에 도착한 패킷은 누락에서 제외한다. |
+| 수신 중복 / 늦은 패킷 | 큐에 이미 있는 순번 / 재생 순서가 지난 뒤 도착한 순번 | 이미 재생한 소리를 반복하지 않는다. |
+| 송신 부족 / 마이크 큐 포화 | 보낼 블록이 없어 무음을 보낸 횟수 / 마이크 입력 큐에서 밀려난 블록 수 | 마이크에서 보드로 가는 방향이다. PC 듣기 버퍼를 늘려도 송신 큐 크기는 그대로다. |
+| 오래된 음성 폐기 / 대기열 조절 | 중단이나 지연 뒤 버린 블록 수 / 지속적인 포화로 단계적으로 줄인 블록 수 | 지연 누적을 줄이는 과정에서 소리가 끊길 수 있다. |
+| UDP 송신 실패 | PC에서 오디오 패킷을 즉시 보낼 수 없던 횟수 | 송신 이후 Wi-Fi 구간의 유실은 이 값으로 판단할 수 없다. |
 | AAC 송신 대기 | 코덱이 아직 복원하지 않은 분량과 송신 쪽 두 큐를 합한 추정치 | 기기에서 PC로 오는 재생 대기와 방향이 다르다. 두 수치를 더해 통화 지연으로 해석하지 않는다. |
 
 ## 송수신 버퍼 검증
+
+[진단 화면 예시](images/audio-diagnostics.png) · [수정 전후 측정표](../README.ko.md#버퍼-시험-결과) · [전송 형식과 PC 처리](../PROTOCOL.md#windows-client-timing)
 
 - PC에서 재생할 때 48 kHz PCM 480프레임을 한 블록으로 처리한다. 정상 속도에서는 해당 블록만 읽는다. 속도 보정으로 소리를 늘릴 때만 보간에 필요한 다음 샘플을 추가로 읽는다. 기본 듣기 버퍼는 80 ms다.
 - 3회 연속 부족하면 다시 채우고, 이때 이미 무음으로 지나간 구간을 다시 기다리지 않는다. 수신 순번이 20블록 이상 앞서면 가장 최근의 연속된 블록을 목표량까지 남긴다. 유효한 수신이 300 ms를 넘겨 중단되면 이전 데이터와 출력 변환기에 남은 소리를 비운다.
@@ -29,6 +37,22 @@
 `python -B tools/stress_playback.py --drift-seconds 600`은 실제 PC 앱의 재생 함수에 합성 패킷을 넣는다. 40/80/120 ms 각각에서 정상 도착, 지터, 순서 변경, 중복, 일시 지연, 유실과 송신 시계 차이 ±1%·±2%를 검사한다. 시계 차이는 조건별 가상 10분, 나머지는 1초다. `queued_including_reader_ms`는 수신 큐에 속도 보정용으로 미리 읽어 둔 분량까지 더한 값이다. 40 ms 설정에서 60 ms 지연이 집중되면 무음이 생길 수 있다.
 
 `python -m unittest test_playback_buffer test_send_buffer test_client_state`로 재생 기한, 송신 주기, 대기열 포화, 중단·복구, 장치 오류를 모의 시험한다. 이 검사는 Windows 드라이버나 실제 USB·Wi-Fi 지연을 측정하지 않는다.
+
+### 같은 입력으로 다시 비교하기
+
+저장소 루트에서 의존성을 설치한 뒤 아래 명령을 실행한다. 두 커밋의 송수신 코드만 별도 폴더에 풀어서 같은 시험 도구로 비교한다. 현재 작업 파일은 유지한다.
+
+```powershell
+New-Item -ItemType Directory -Force build/buffer-before, build/buffer-after
+git archive --format=tar -o build/before.tar a80c588 client.py protocol.py audio_format.py
+git archive --format=tar -o build/after.tar 2014a6e client.py protocol.py audio_format.py
+tar -xf build/before.tar -C build/buffer-before
+tar -xf build/after.tar -C build/buffer-after
+python -B tools/stress_playback.py --source build/buffer-before --drift-seconds 600 --output build/before.json
+python -B tools/stress_playback.py --source build/buffer-after --drift-seconds 600 --output build/after.json
+```
+
+같은 `case`, `buffer_ms`, `clock_drift_pct` 행끼리 비교한다. `silent_blocks_after_start`는 초기 버퍼를 채운 뒤 전부 무음인 블록 수이고, `underruns`는 부족 구간의 수다. 한 구간에 여러 무음 블록이 생길 수 있다. `loss`는 패킷을 일부러 빼고, `reorder`는 재생 기한 5 ms 전에 도착시킨다.
 
 ## 개선 우선순위
 
