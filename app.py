@@ -1,6 +1,7 @@
 """Windows controls for the ESP32 Wi-Fi USB audio bridge."""
 import ipaddress
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,20 @@ import tempfile
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+# Load NumPy with one BLAS worker before any audio import can initialize it.
+# The bridge processes short PCM blocks, not large matrix products. Keep the
+# setting local to this startup, including when launched from a tuned shell.
+if __name__ == '__main__':
+    previous_threads = os.environ.get('OPENBLAS_NUM_THREADS')
+    os.environ['OPENBLAS_NUM_THREADS'] = '1'
+    try:
+        import numpy  # initializes the bundled OpenBLAS runtime
+    finally:
+        if previous_threads is None:
+            os.environ.pop('OPENBLAS_NUM_THREADS', None)
+        else:
+            os.environ['OPENBLAS_NUM_THREADS'] = previous_threads
 
 import sounddevice as sd
 

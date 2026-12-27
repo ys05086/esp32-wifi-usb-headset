@@ -35,3 +35,11 @@
 - `ESP32BoardSetup.exe --self-test setup.json`은 COM 포트를 검색하지 않는다. 이번 로컬 UI 빌드에는 설치용 펌웨어를 동봉하지 않아 `bundle=false`가 예상된다.
 - `python tools/preview_docs.py --language ko --state timeout --panel diagnostics --capture timeout.png`는 예시 데이터로 진단 화면만 캡처한다. 캡처에는 Windows에서 창 단독 캡처를 지원하는 Pillow가 필요하다. 실행 파일에는 Pillow가 필요 없다.
 - 실기 통화, 실제 Wi-Fi와 USB의 지연·음질, 핫플러그 동작, 모니터 간 배율 변경은 위 검사로 입증되지 않는다.
+
+## NumPy 시작 메모리와 오디오 검증
+
+Windows 앱은 NumPy를 처음 불러오는 동안에만 `OPENBLAS_NUM_THREADS=1`을 지정하고 바로 이전 환경을 복원한다. 짧은 PCM 블록을 처리할 때 쓰지 않는 OpenBLAS 작업 스레드의 메모리 할당을 줄인다. 녹음·재생·전송 스레드와 버퍼 크기는 유지한다. 시스템 환경 변수나 FFmpeg 설정에는 손대지 않는다.
+
+- `python -B tools/benchmark_audio.py`는 새 프로세스 두 개에서 각각 OpenBLAS 기본값과 단일 스레드를 사용한다. 합성 입력과 반환 패킷으로 44.1/48/96 kHz에서 송신·재생 PCM의 바이트 수, SHA-256, 클리핑 수를 대조한다.
+- 기본 결과 파일은 `build/ui-memory/audio-compare.json`이다. 각 조건에서 준비 구간 100회를 거친 뒤 10 ms 분량의 녹음·재생 콜백을 연속 실행한 시간 1,000개를 집계한다. 이 수치에는 실제 장치, 네트워크, AAC 인코딩, 버퍼 대기 시간이 포함되지 않는다.
+- Windows 메모리를 비교할 때는 같은 실행 조건에서 프로세스 커밋과 작업 집합을 따로 기록한다. 커밋이 감소해도 물리 RAM 사용량이 같은 폭으로 줄지는 않는다.
