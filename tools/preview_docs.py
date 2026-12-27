@@ -28,20 +28,22 @@ from i18n import set_language, tr
 from quality_dialog import show_quality
 
 
-def present(window, capture):
+def present(window, capture, on_visible=None):
     # Keep scrollbar navigation but detach the actions, including Save and Install.
     for widget in walk(window):
         if 'command' in widget.keys() and not isinstance(widget, (tk.Scrollbar, ttk.Scrollbar)):
             widget.configure(command='')
+    if capture is not None:
+        window.attributes('-alpha', 0)
+    window.deiconify()
+    window.update()
+    if on_visible:
+        on_visible()
     if capture is None:
-        window.deiconify()
         window.wait_window()
         return
 
     from PIL import ImageGrab
-    window.attributes('-alpha', 0)
-    window.deiconify()
-    window.update()
     # The canvas can still be waiting for native paint events after Tk layout.
     painted = tk.BooleanVar(window)
     window.after(100, painted.set, True)
@@ -52,6 +54,17 @@ def present(window, capture):
         raise RuntimeError('Unexpected window capture size')
     capture.parent.mkdir(parents=True, exist_ok=True)
     image.save(capture)
+
+
+def show_mic_sample(ui):
+    # Polling is disabled in the preview. Attach the meter once the window
+    # is visible, then supply the same synthetic 10 ms peaks for every view.
+    ui.update_wave()
+    wave = ui.mic_wave
+    if wave.source is not None:
+        wave.source.mic_peaks.extend((560, 950, 2100, 4300, 3400, 2200, 1250, 720,
+                                      830, 1700, 3900, 6200, 9300, 12600, 16400))
+        wave.refresh()
 
 
 def show_app(root, language, config, state, capture, panel):
@@ -98,7 +111,7 @@ def show_app(root, language, config, state, capture, panel):
         ui.language_picker.unbind('<<ComboboxSelected>>')
         root.protocol('WM_DELETE_WINDOW', root.destroy)
         root.title('ESP32 Audio Bridge · ' + ('Documentation preview' if language == 'en' else '문서 미리보기'))
-        present(root, capture)
+        present(root, capture, lambda: show_mic_sample(ui))
 
 
 def walk(widget):

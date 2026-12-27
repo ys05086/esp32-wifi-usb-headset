@@ -17,9 +17,9 @@ PC headphones ← ESP32 Audio Bridge ← Wi-Fi ← ESP32 ← USB speaker    ← 
 
 | ESP32 Audio Bridge | ESP32 Board Setup |
 |---|---|
-| ![ESP32 Audio Bridge while connected](docs/images/audio-bridge-en.png) | ![ESP32 Board Setup after reading a board](docs/images/board-setup-en.png) |
+| ![Connected mixer showing the microphone waveform and a peak of −6 dBFS](docs/images/audio-bridge-en.png) | ![ESP32 Board Setup after reading a board](docs/images/board-setup-en.png) |
 
-Screenshots show the real English UI with example addresses, devices, Wi-Fi credentials and counters. They illustrate the controls, not a live hardware test. See the [Korean README](README.ko.md) for Korean screenshots.
+Screenshots show the Windows UI with synthetic microphone levels and sample devices, addresses, Wi-Fi credentials and counters. No live hardware was used for these captures. [Dark mode](docs/images/audio-bridge-dark-en.png) · [Korean screenshots](README.ko.md)
 
 > **⚠️ This is an experimental project.** Wi-Fi and USB packet problems can still make the sound drop out, crackle or degrade now and then. How often depends on the device and the network. Do not rely on it yet for important calls, streams or recordings.
 
@@ -29,6 +29,7 @@ The Windows programs support **English and 한국어**. Choose a language at the
 
 If your board already runs duplex firmware, **update the PC app only**. The wire format stays at 48 kHz PCM16 and the default playback buffer stays at 80 ms. Extract the new build into a separate folder and copy your previous `settings.json` into it to keep your devices and preferences.
 
+- The [live microphone waveform](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2d57de17b774e9e300837da302e379ed18663422) in **Volume** shows your input level as you speak. [Check your gain](#microphone-volume) if **Clipping** appears.
 - [Playback and sending](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2014a6e46221d93b80289e0f87ed5c246fb367d9) now follow packet deadlines more closely. The player no longer declares the next packet missing one block early during normal playback. The microphone sender uses a high-resolution clock and spaces out packets after a short stall.
 - [Device selection and themes](https://github.com/ys05086/esp32-wifi-usb-headset/commit/f7327392a000f0c0c2306bac2802d9fe41b0b1c0) persist across launches. If your saved headphones are missing, the app asks you to choose an output. Switch to [dark mode](docs/images/audio-bridge-dark-en.png) at the top right.
 - The app limits NumPy's OpenBLAS workers to [reduce committed memory at startup](https://github.com/ys05086/esp32-wifi-usb-headset/commit/a80c588ee8c6153208bcf2070dcfc619d9f784e6). Recording and playback keep their own threads.
@@ -122,6 +123,19 @@ The app checks each audio device's supported formats. Devices without 48 kHz (so
 
 ## Microphone volume
 
+Connect, open **Volume** and speak at your usual volume. The bars above the **Microphone** slider grow in place with your voice and settle into a dotted line during silence.
+
+- **dB** beside the percentage shows the gain you chose. **dBFS** beside the waveform shows the recent peak after that gain. Peaks closer to 0 dBFS leave less headroom.
+- If **Clipping** appears, lower the microphone slider and try the loudest part again. The meter measures the PC input before resampling and AAC. It cannot confirm what reached the USB device.
+- Muting the microphone or leaving **Volume** pauses the meter. The display keeps only recent peak values and adds no audio buffer.
+
+<details>
+<summary>See the microphone waveform in dark mode</summary>
+
+![Dark mixer showing the waveform above the Microphone slider](docs/images/audio-bridge-dark-en.png)
+
+</details>
+
 The **Microphone** slider under **Volume** controls outgoing audio from 0–1000%, default 100% (unchanged). The label also shows gain in dB. At 300% the gain is about +9.5 dB, at 500% it is +14 dB and at 1000% it is +20 dB. Zero is silent. **Reset 100%** restores unity. It works while connected, applies to newly captured audio, and saves automatically in `settings.json`. Older settings default to 100%.
 
 Gain is applied after mono downmix, before resampling and AAC encoding. Changes ramp over 10 ms without an additional audio buffer; audio already queued or sent retains its previous level. Listening volume and the phone's volume are independent. Excessive boost saturates at the PCM limits and can distort: reduce the microphone level if this happens. Diagnostics record the microphone percentage and samples exceeding the PCM range after gain. No firmware update is needed.
@@ -162,7 +176,7 @@ The setup program installs firmware through the ESP32-S3's own ROM download mode
 `tools/preview_docs.py` opens the real UI with temporary settings and sample data. It opens no audio devices, network connections or COM ports. Connect, save and install actions are disabled.
 
 ```powershell
-python tools/preview_docs.py --view app --language en --panel volume
+python tools/preview_docs.py --view app --language en --panel volume --theme dark --capture build/audio-bridge-dark-en.png
 python tools/preview_docs.py --view app --language en --state timeout --panel diagnostics --capture build/timeout-en.png
 python tools/preview_docs.py --view setup --language en --capture build/setup-en.png
 python tools/preview_docs.py --view quality --language en --scale 1.5 --capture build/quality-en.png
@@ -190,6 +204,8 @@ The same synthetic packets went through the PC playback callback before (`a80c58
 Large delays and missing packets can still cause audible gaps. These checks do not measure live call latency or perceived quality. Run `python -B tools/stress_playback.py --drift-seconds 600` to repeat the [playback tests](tools/stress_playback.py) in virtual time without opening streams or sockets.
 
 ## What is tested
+
+All 107 regression tests passed locally on Windows with the microphone meter. [Meter tests](test_mic_wave.py) cover the fixed centre line, silence, stale input, clipping, mute, tab changes and cleanup. In a separate offline comparison, the PCM bytes matched with and without metering at 44.1, 48 and 96 kHz. Actual call latency and sound quality still need hardware testing.
 
 UI tests cover language switching without replacing the connection, saved preferences, translation coverage, microphone gain and device selection. Unit tests cover packet validation, session separation, sequence loss and reordering, and buffer expiry, plus a regression test that delays packets by up to 60 ms periodically over 30 virtual minutes. The installer is tested against a simulated ROM loader (download-mode reset, compressed and plain writes, MD5 checks, refusals and failures), and the firmware's password maker and COM command parser have C tests. These do not stand in for real Wi-Fi and USB hardware or long sessions.
 The ESP32 firmware and its hardware test scripts are in [firmware/](firmware/).

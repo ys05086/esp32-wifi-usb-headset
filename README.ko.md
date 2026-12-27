@@ -17,9 +17,9 @@ PC 헤드폰 ← ESP32 Audio Bridge ← Wi-Fi ← ESP32 ← USB 스피커 ← �
 
 | ESP32 Audio Bridge | ESP32 보드 설정 |
 |---|---|
-| ![연결 중인 ESP32 Audio Bridge](docs/images/audio-bridge.png) | ![보드를 읽은 ESP32 보드 설정](docs/images/board-setup.png) |
+| ![마이크 파형과 입력 피크 −6 dBFS가 표시된 음량 조절 화면](docs/images/audio-bridge.png) | ![보드를 읽은 ESP32 보드 설정](docs/images/board-setup.png) |
 
-실제 한국어 UI에 예시 주소·장치·Wi-Fi 정보·카운터를 표시한 문서용 화면입니다. 실시간 하드웨어 시험 결과를 나타내지는 않습니다. 영어 캡처는 [영문 README](README.md)에 있습니다.
+실제 Windows 앱에 모의 마이크 입력값과 예시 장치·주소·Wi-Fi 정보·카운터를 넣어 캡처했습니다. 실기 연결 없이 만든 화면입니다. [다크 모드](docs/images/audio-bridge-dark.png) · [영어 화면](README.md)
 
 > **⚠️ 실험 중인 프로젝트입니다.** Wi-Fi·USB 패킷 문제로 중간중간 소리가 끊기거나, 지직거리거나, 음질이 깨지는 현상이 발생할 수 있습니다. 기기와 네트워크 환경에 따라 정도가 다릅니다. 중요한 통화·방송·녹음에는 아직 쓰지 마세요.
 
@@ -27,6 +27,7 @@ PC 헤드폰 ← ESP32 Audio Bridge ← Wi-Fi ← ESP32 ← USB 스피커 ← �
 
 기존 양방향 펌웨어를 사용 중이면 **PC 앱만 업데이트**하세요. 48 kHz PCM16 전송 형식과 기본 듣기 버퍼 80 ms는 그대로입니다. 새 폴더에 압축을 풀고 이전 폴더의 `settings.json`을 복사하면 저장한 장치와 설정을 이어서 쓸 수 있습니다.
 
+- **음량 조절**에 [실시간 마이크 파형](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2d57de17b774e9e300837da302e379ed18663422)을 추가했습니다. 말하면서 입력 크기를 확인하고, **입력 초과**가 뜨면 [마이크 음량](#마이크-음량)을 낮춰 보세요.
 - 정상 재생 중 다음 패킷을 10 ms 일찍 누락 처리하던 문제를 고쳤습니다. 마이크 송신에는 고해상도 시계를 사용해 잠시 밀린 패킷도 간격을 두고 보냅니다. [버퍼 변경 내역](https://github.com/ys05086/esp32-wifi-usb-headset/commit/2014a6e46221d93b80289e0f87ed5c246fb367d9)
 - 선택한 출력을 바로 저장합니다. 저장한 헤드폰을 찾을 수 없으면 다시 선택하도록 안내합니다. 오른쪽 위에서 [다크 모드](docs/images/audio-bridge-dark.png)를 켤 수 있습니다. [화면과 장치 선택 변경 내역](https://github.com/ys05086/esp32-wifi-usb-headset/commit/f7327392a000f0c0c2306bac2802d9fe41b0b1c0)
 - 앱 시작 시 NumPy의 계산용 스레드 수를 제한해 커밋 메모리를 줄였습니다. 녹음과 재생 스레드는 유지합니다. [메모리 변경 내역](https://github.com/ys05086/esp32-wifi-usb-headset/commit/a80c588ee8c6153208bcf2070dcfc619d9f784e6)
@@ -121,6 +122,19 @@ Standard는 Windows 호환, Apple은 Apple 호환 프로필이며 운영체제 �
 
 ## 마이크 음량
 
+연결 후 **음량 조절**에서 평소 목소리로 말해 보세요. **보낼 소리** 슬라이더 위의 막대가 제자리에서 목소리 크기에 따라 움직이고, 조용해지면 점선으로 돌아옵니다.
+
+- 음량 비율 옆 **dB**는 설정한 증폭량입니다. 파형 옆 **dBFS**는 증폭을 적용한 뒤의 최근 최대 입력값입니다. 0 dBFS에 가까울수록 더 큰 소리를 담을 여유가 줄어듭니다.
+- **입력 초과**가 뜨면 **보낼 소리**를 낮추고 가장 크게 말하는 부분을 다시 확인하세요. 파형은 샘플레이트 변환과 AAC 처리 전의 PC 입력을 표시합니다. USB 기기까지 전달된 소리는 별도로 확인해야 합니다.
+- 마이크를 음소거하거나 다른 탭으로 옮기면 파형 측정을 멈춥니다. 파형 표시에는 최근 입력 크기만 사용하며 오디오 대기 버퍼를 추가하지 않습니다.
+
+<details>
+<summary>다크 모드에서 마이크 파형 보기</summary>
+
+![보낼 소리 슬라이더 위에 마이크 파형이 보이는 다크 모드](docs/images/audio-bridge-dark.png)
+
+</details>
+
 **음량 조절** 탭의 **보낼 소리**는 0~1000%이며 기본값은 100%(원래 크기)입니다. 실제 증폭량도 dB로 표시합니다. 300%는 약 +9.5 dB, 500%는 +14 dB, 1000%는 +20 dB이며 0%는 무음입니다. **100%로** 버튼으로 복원할 수 있습니다. 연결 중에도 새로 캡처하는 소리에 적용되고, `settings.json`에 자동 저장됩니다. 기존 설정 파일에 항목이 없으면 100%로 시작합니다.
 
 입력 채널을 모노로 합친 뒤, 샘플레이트 변환과 AAC 처리 전에 적용합니다. 음량 변경은 10ms에 걸쳐 부드럽게 이어지며 추가 대기 버퍼는 없습니다. 이미 전송되었거나 버퍼에 있는 음성은 기존 음량으로 나옵니다. **기기 소리**와 휴대폰의 볼륨은 이 조절의 영향을 받지 않습니다. 100%를 넘겨 과하게 키우면 PCM 범위를 초과한 부분이 잘려 왜곡될 수 있으니 적절히 낮추세요. 진단에는 마이크 음량과 증폭 후 범위 초과 샘플 수가 기록됩니다. 기존 펌웨어로 동작합니다.
@@ -161,7 +175,7 @@ python -m PyInstaller --noconfirm --windowed --onedir --name ESP32BoardSetup --c
 `tools/preview_docs.py`는 임시 설정과 예시 데이터로 실제 UI를 엽니다. 오디오 장치·네트워크·COM 포트를 열지 않으며 연결·저장·설치 동작은 비활성화됩니다.
 
 ```powershell
-python tools/preview_docs.py --view app --language ko --panel volume
+python tools/preview_docs.py --view app --language ko --panel volume --theme dark --capture build/audio-bridge-dark.png
 python tools/preview_docs.py --view app --language ko --state timeout --panel diagnostics --capture build/timeout-ko.png
 python tools/preview_docs.py --view setup --language ko --capture build/setup-ko.png
 python tools/preview_docs.py --view quality --language ko --scale 1.5 --capture build/quality-ko.png
@@ -189,6 +203,8 @@ Windows에서 `--capture`는 창 내부만 저장하고 종료합니다. `ImageG
 마지막 두 조건처럼 버퍼로 감당할 수 없는 지연이나 실제 유실은 여전히 들릴 수 있습니다. 이 시험으로 실제 통화 지연과 청감은 확인할 수 없습니다. [재현 방법과 진단 항목](docs/windows-ui.ko.md#송수신-버퍼-검증)
 
 ## 검증 범위
+
+마이크 파형을 추가한 뒤 로컬 Windows 환경에서 회귀 테스트 107개가 통과했습니다. [파형 테스트](test_mic_wave.py)에서는 중심선 고정, 무음, 입력 중단, 범위 초과, 음소거, 탭 전환과 종료 처리를 확인합니다. 별도 모의 시험에서 44.1·48·96 kHz 입력으로 비교한 결과 파형 표시 전후의 PCM 데이터가 바이트 단위로 일치했습니다. 실제 통화 지연과 음질은 실기 검증이 필요합니다.
 
 UI 테스트는 연결을 유지한 언어 전환, 설정 저장, 번역 누락, 마이크 음량과 장치 선택을 확인합니다.
 패킷 유효성, 세션 분리, 시퀀스 손실/재정렬, 버퍼 만료는 단위 검사합니다.
