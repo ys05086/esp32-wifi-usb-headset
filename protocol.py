@@ -101,8 +101,8 @@ class LevelReader:
 
     A USB host that sends 1% fewer packets (an iPhone did: 982 a second) empties a fixed buffer once a second,
     10 ms of silence each time. Once a second this measures the device's surplus from the buffer's mean level,
-    then reads that many frames more or fewer than it plays (plus a quarter of the way from the second's lowest
-    level to 3/4 of the chosen buffer), at most MAX_ADJUST per 480 (2.5%), by linear interpolation. With no
+    then reads that many frames more or fewer than it plays (plus feedback when the queue is outside
+    its normal range), at most MAX_ADJUST per 480 (2.5%), by linear interpolation. With no
     drift it is a plain copy. Only the audio callback calls read().
     """
     MAX_ADJUST = 12
@@ -111,12 +111,13 @@ class LevelReader:
     def __init__(self, returns):
         self.returns = returns
         self.target = returns.target_blocks * FRAMES * 3 // 4
-        self.pending = np.zeros(0, np.int16)
-        self.adjust, self.rate = 0, 0.0
         self.removed = self.added = 0
         self._restart()
 
     def _restart(self):
+        self.generation = self.returns.generation
+        self.pending = np.empty(0, np.int16)
+        self.rate = 0.0
         self.reads, self.window_min, self.window_sum, self.last_mean, self.adjust = 0, None, 0, None, 0
 
     @property
@@ -124,47 +125,77 @@ class LevelReader:
         return self.rate * 1e6 / 48000
 
     def read(self, now=None):
-        if not self.returns.primed:            # filling or refilling: silence, and no rate from this stretch
-            self.pending = np.zeros(0, np.int16)
+        if len(self.pending) >= FRAMES - self.MAX_ADJUST:
+            # Even a callback fully supplied by the reader must observe expiry.
+            self.returns.check_expiry(now)
+        if not self.returns.primed or self.generation != self.returns.generation:
             self._restart()
             return self.returns.read(now)
         take = FRAMES + self.adjust
-        while len(self.pending) < take + 1:  # the next block's first frame for the last interpolation
-            self.pending = np.concatenate((self.pending, np.frombuffer(self.returns.read(now), '<i2')))
-        if take == FRAMES:
-            out = self.pending[:FRAMES].copy()
+        # Only stretching needs a sample beyond the consumed range. Pulling
+        # that packet on a plain copy declares it lost one callback too soon.
+        if take == FRAMES and not len(self.pending):
+            pcm = self.returns.read(now)
         else:
-            where = np.arange(FRAMES) * (take / FRAMES)
-            out = np.round(np.interp(where, np.arange(take + 1), self.pending[:take + 1])).astype(np.int16)
-            if take > FRAMES: self.removed += take - FRAMES
-            else: self.added += FRAMES - take
-        self.pending = self.pending[take:]
+            needed = take + (take < FRAMES)
+            while len(self.pending) < needed:
+                block = self.returns.read(now)
+                if self.generation != self.returns.generation:
+                    self._restart()
+                    return block
+                self.pending = np.concatenate((self.pending, np.frombuffer(block, '<i2')))
+            if take == FRAMES:
+                pcm = self.pending[:FRAMES].astype('<i2', copy=False).tobytes()
+            else:
+                where = np.arange(FRAMES) * (take / FRAMES)
+                out = np.interp(where, np.arange(needed), self.pending[:needed])
+                pcm = np.round(out).astype('<i2').tobytes()
+                if take > FRAMES: self.removed += take - FRAMES
+                else: self.added += FRAMES - take
+            self.pending = self.pending[take:]
         level = self.returns.queued_frames + len(self.pending)
         self.window_min = level if self.window_min is None else min(self.window_min, level)
         self.window_sum += level
         self.reads += 1
+        if self.reads == self.WINDOW // 2:
+            self.first_half = self.window_sum
         if self.reads == self.WINDOW:
             mean = self.window_sum / self.WINDOW
+            upper = (self.returns.target_blocks - 1) * FRAMES
             if self.last_mean is not None:
                 self.rate += ((mean - self.last_mean) + self.adjust * self.WINDOW - self.rate) / 4
+            elif self.window_min <= FRAMES or mean > upper + FRAMES / 2:
+                # At 40 ms and -2% the queue can empty before a second
+                # full window. Estimate the initial trend from two half-windows.
+                initial = (self.window_sum - 2 * self.first_half) * 4 / self.WINDOW
+                limit = self.MAX_ADJUST * self.WINDOW
+                self.rate = max(-limit, min(limit, initial))
             self.last_mean = mean
-            want = self.rate + (self.window_min - self.target) / 4
+            # A punctual stream has target_blocks - 1 packets after each read.
+            # Do not resample it just to drain a healthy one- or two-block margin.
+            stable = mean == self.window_min and self.target <= mean <= upper
+            error = 0 if stable else self.window_min - self.target
+            want = self.rate + error / 4
             self.adjust = int(max(-self.MAX_ADJUST, min(self.MAX_ADJUST, round(want / self.WINDOW))))
             self.reads, self.window_min, self.window_sum = 0, None, 0
-        return out.astype('<i2').tobytes()
+        return pcm
 
 
 class ReturnBuffer:
+    MAX_BLOCKS = 20
+
     def __init__(self, session, buffer_ms=80):
         self.session = session
         self.lock = threading.Lock()
         self.blocks = {}
         self.target_blocks = max(4, min(12, int(buffer_ms) // 10))
         self.next_sequence = None
-        self.last_received = 0
+        self.last_received = None
+        self.generation = 0
+        self.starting = True
         self.primed = False
         self.received = self.lost = self.underruns = self.discarded = 0
-        self.reordered = self.late = 0
+        self.reordered = self.late = self.duplicates = 0
         self.max_gap_ms = 0.0
         self.highest_sequence = None
         self.starved_reads = 0
@@ -177,6 +208,22 @@ class ReturnBuffer:
     def queued_frames(self):
         with self.lock: return len(self.blocks) * FRAMES
 
+    def _expire(self, now):
+        if self.next_sequence is not None and now - self.last_received > .3:
+            self.discarded += len(self.blocks)
+            self.blocks.clear()
+            self.primed = False
+            self.starting = True
+            self.next_sequence = self.highest_sequence = None
+            self.starved_reads = 0
+            self.generation += 1
+
+    def check_expiry(self, now=None):
+        """A resampled endpoint can play from its own FIFO without calling read()."""
+        with self.lock:
+            self._expire(time.monotonic() if now is None else now)
+            return self.generation
+
     def push(self, data, now=None):
         now = time.monotonic() if now is None else now
         if len(data) != 976:
@@ -185,24 +232,38 @@ class ReturnBuffer:
         if (magic, session, frames, flags) != (b'VSR1', self.session, FRAMES, 0):
             return False
         with self.lock:
-            if now - self.last_received > .3:
-                self.blocks.clear(); self.primed = False; self.next_sequence = None
-                self.highest_sequence = None; self.starved_reads = 0
+            self._expire(now)
+            if seq in self.blocks:
+                self.duplicates += 1
+                return False
             if self.next_sequence is None: self.next_sequence = seq
             gap = (seq - self.next_sequence) & 0xffffffff
             if gap >= 0x80000000:
-                self.late += 1; return False
-            if seq in self.blocks: return False
-            # A sequence window bounds both latency and storage. Restart at
-            # current speech after a large jump; never replay a long backlog.
-            if gap >= 20:
-                self.discarded += len(self.blocks)
-                self.blocks.clear(); self.next_sequence = seq; self.primed = False
+                # Before the first read, even the first two arrivals may be reversed.
+                if not self.starting or ((self.highest_sequence - seq) & 0xffffffff) >= self.target_blocks:
+                    self.late += 1
+                    return False
+                self.next_sequence = seq
+            elif gap >= self.MAX_BLOCKS:
+                # A stalled consumer may already have a complete, recent
+                # buffer. Keep that contiguous tail across sequence wrap.
+                first, recent = seq, {}
+                for _ in range(self.target_blocks - 1):
+                    previous = (first - 1) & 0xffffffff
+                    if previous not in self.blocks:
+                        break
+                    recent[previous] = self.blocks[previous]
+                    first = previous
+                self.discarded += len(self.blocks) - len(recent)
+                self.blocks = recent
+                self.next_sequence = first
+                self.primed = self.starting = False
                 self.starved_reads = 0
+                self.generation += 1
             if self.highest_sequence is not None and ((seq-self.highest_sequence) & 0xffffffff) >= 0x80000000:
                 self.reordered += 1
             else: self.highest_sequence = seq
-            if self.last_received:
+            if self.last_received is not None:
                 self.max_gap_ms = max(self.max_gap_ms, (now-self.last_received)*1000)
             self.blocks[seq] = data[16:]
             self.last_received = now; self.received += 1
@@ -211,13 +272,18 @@ class ReturnBuffer:
     def read(self, now=None):
         now = time.monotonic() if now is None else now
         with self.lock:
-            if now - self.last_received > .3:
-                self.blocks.clear(); self.primed = False; self.next_sequence = None
-                self.starved_reads = 0
+            self._expire(now)
             if not self.primed:
                 if len(self.blocks) < self.target_blocks:
                     return bytes(PCM_BYTES)
+                if self.starved_reads >= 3:
+                    # A sustained outage has already played silence. Do not
+                    # play the same gap again once fresh audio is buffered.
+                    skipped = min((seq - self.next_sequence) & 0xffffffff for seq in self.blocks)
+                    self.lost += skipped
+                    self.next_sequence = (self.next_sequence + skipped) & 0xffffffff
                 self.primed = True
+                self.starting = False
             pcm = self.blocks.pop(self.next_sequence, None)
             if pcm is not None:
                 self.next_sequence = (self.next_sequence + 1) & 0xffffffff

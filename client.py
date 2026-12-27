@@ -50,7 +50,10 @@ class HeadsetClient:
         self.phase = 'starting'
         self.error_kind = None
         self.status = tr('연결 준비 중')
-        self.sent = self.input_drops = self.audio_errors = 0
+        self.sent = self.audio_errors = 0
+        self.last_capture = None
+        self.capture_overflow_drops = self.capture_expired_drops = self.send_stale_drops = 0
+        self.send_pressure_drops = self.socket_blocked_drops = 0
         self.capture_errors = self.playback_errors = 0
         self.board_received = self.board_underruns = self.board_return_drops = 0
         self.input_rate = self.output_rate = 48000
@@ -68,8 +71,24 @@ class HeadsetClient:
     def active(self):
         return self.thread is not None and self.thread.is_alive()
 
+    @property
+    def input_drops(self):
+        # Retain the original total without two threads updating the same counter.
+        return (self.capture_overflow_drops + self.capture_expired_drops + self.send_stale_drops +
+                self.send_pressure_drops + self.socket_blocked_drops)
+
     def capture(self, data, frames, timing, status):
         if status: self.audio_errors += 1; self.capture_errors += 1
+        now = time.perf_counter()
+        if self.last_capture is not None and now - self.last_capture > .3:
+            # The callback may resume before the sender after a PC suspension.
+            # Clear the old microphone tail before publishing any fresh block.
+            self.capture_converter.clear()
+            for _ in range(self.captured.qsize()):
+                try: self.captured.get_nowait()
+                except queue.Empty: break
+                self.capture_expired_drops += 1
+        self.last_capture = now
         mono = data.astype(np.int32).mean(axis=1)
         mono = self.microphone_ramp.apply(mono, self.input_gain, self.input_rate)
         self.input_clipped_samples += int(np.count_nonzero((mono < -32768) | (mono > 32767)))
@@ -80,15 +99,23 @@ class HeadsetClient:
             pcm = bytes(960) if self.mic_muted else block.tobytes()
             try: self.captured.put_nowait(pcm)
             except queue.Full:
-                try: self.captured.get_nowait()
-                except queue.Empty: pass
-                try: self.captured.put_nowait(pcm)
-                except queue.Full: pass
-                self.input_drops += 1
+                try:
+                    self.captured.get_nowait()
+                except queue.Empty:
+                    pass  # The sender already drained it.
+                else:
+                    self.capture_overflow_drops += 1
+                # This callback is the only producer of captured audio.
+                self.captured.put_nowait(pcm)
 
     def playback(self, data, frames, timing, status):
         if status: self.audio_errors += 1; self.playback_errors += 1
         data.fill(0)
+        # A resampler can still hold audio after the return stream expired,
+        # even if we don't need another network packet in this callback.
+        if self.playback_converter.resampler is not None or len(self.playback_converter.pending):
+            if self.returns.check_expiry() != self.level.generation:
+                self.playback_converter.clear()
         mono = self.playback_converter.pop(frames)
         while mono is None:
             pcm = self.level.read()
@@ -152,29 +179,62 @@ class HeadsetClient:
                 self.quality_thread.start()
             with ExitStack() as streams:
                 stage = 'input'
-                streams.enter_context(sd.InputStream(
+                mic = streams.enter_context(sd.InputStream(
                     device=self.input_device, samplerate=self.input_rate, channels=input_channels,
                     dtype='int16', blocksize=round(self.input_rate / 100), callback=self.capture))
                 stage = 'output'
-                streams.enter_context(sd.OutputStream(
+                headphones = streams.enter_context(sd.OutputStream(
                     device=self.output_device, samplerate=self.output_rate, channels=output_channels,
                     dtype='int16', blocksize=round(self.output_rate / 100), callback=self.playback))
                 stage = 'other'
-                started = next_send = time.monotonic(); last_ack = 0
+                # On Windows with Python 3.10/3.11, monotonic() can tick only
+                # every 15.625 ms. Use the high-resolution clock for 10 ms audio.
+                started = next_send = time.perf_counter(); last_ack = 0
+                endpoints = (('input', mic), ('output', headphones))
+                inactive = set()
+                next_stream_check = started + .5
                 instant_capture = self.input_rate == 48000 and self.quality.mode == 'pcm'
                 capture_ready = instant_capture
                 prime_blocks = self.quality.prime_blocks if self.quality.mode == 'aac' else 4
+                reserve = 2 if instant_capture else prime_blocks
+                deadline = next_send
+                full_ticks = 0
+                recovering = False
                 self.phase, self.status = 'waiting', tr('보드 응답 대기')
                 while not self.stop_event.is_set():
-                    now = time.monotonic()
+                    now = time.perf_counter()
                     if now >= next_send:
-                        # A delayed thread skips old capture blocks instead of replaying a burst.
-                        if now - next_send > .03:
-                            keep = prime_blocks if self.quality.mode == 'aac' else 2
-                            while self.outbound.qsize() > keep:
-                                try: self.outbound.get_nowait(); self.input_drops += 1
+                        depth = self.outbound.qsize()
+                        if now > deadline + .03:
+                            # Skip at most the missed slots, preserving the codec/resampler reserve.
+                            missed = int((now - deadline) * 100)
+                            expired = self.last_capture is not None and now - self.last_capture > .3
+                            skip = depth if expired else min(missed, max(0, depth - reserve))
+                            for _ in range(skip):
+                                try: self.outbound.get_nowait()
                                 except queue.Empty: break
-                            next_send = now
+                                self.send_stale_drops += 1
+                            if expired:
+                                capture_ready = instant_capture
+                            deadline = now
+                            full_ticks = 0
+                            recovering = False
+                        else:
+                            # A full startup queue can stay full indefinitely. Ignore isolated
+                            # batches, then trim slowly until two spare blocks above priming.
+                            if depth <= reserve + 2:
+                                recovering = False
+                            high = depth >= self.outbound.maxsize - 2
+                            full_ticks = full_ticks + 1 if high or recovering else 0
+                            if full_ticks >= (50 if recovering else 10):
+                                try:
+                                    self.outbound.get_nowait()
+                                except queue.Empty:  # Capture already flushed the expired queue.
+                                    recovering = False
+                                else:
+                                    self.send_pressure_drops += 1
+                                    recovering = True
+                                full_ticks = 0
                         # Prime across the resampler's variable output batches.
                         if not capture_ready and self.outbound.qsize() >= prime_blocks:
                             capture_ready = True
@@ -184,20 +244,49 @@ class HeadsetClient:
                         # Mute must take effect even with AAC frames already queued.
                         if self.mic_muted: pcm = bytes(960)
                         try: sock.send(microphone(self.session, seq, pcm)); self.sent += 1
-                        except BlockingIOError: self.input_drops += 1
-                        seq = (seq + 1) & 0xffffffff; next_send += .01
-                        level = self.listening.due(now)
+                        except BlockingIOError:
+                            self.socket_blocked_drops += 1
+                        seq = (seq + 1) & 0xffffffff
+                        # Retain the 10 ms clock, but spread short catch-up runs over time.
+                        deadline += .01
+                        next_send = max(deadline, now + .005)
+                        # The volume control shares its time base with the UI.
+                        level = self.listening.due(time.monotonic())
                         if level:
                             try: sock.send(level_command(self.session, level[1], level[0]))
                             except BlockingIOError: pass
-                    readable, _, _ = select.select([sock], [], [], max(0, min(.01, next_send-time.monotonic())))
+                    # ACKs can continue after a local stream stops. Check before
+                    # calculating the wait for the next packet, outside both
+                    # callbacks. Tolerate one failed check in each direction.
+                    if now >= next_stream_check:
+                        next_stream_check = now + .5
+                        for direction, stream in endpoints:
+                            if self.stop_event.is_set():
+                                break
+                            try:
+                                running = stream.active
+                            except Exception as error:
+                                reason = _error_text(error)
+                            else:
+                                if running:
+                                    inactive.discard(direction)
+                                    continue
+                                reason = (tr('오디오 입력이 중단되었습니다.') if direction == 'input'
+                                          else tr('오디오 출력이 중단되었습니다.'))
+                            if direction in inactive and not self.stop_event.is_set():
+                                stage = direction
+                                raise RuntimeError(reason)
+                            inactive.add(direction)
+                        if self.stop_event.is_set():
+                            break
+                    readable, _, _ = select.select([sock], [], [], max(0, min(.01, next_send-time.perf_counter())))
                     if readable:
                         for _ in range(32):
                             try: data = sock.recv(2048)
                             except BlockingIOError: break
                             if len(data) == 24 and data[:4] == b'VSA2':
                                 _, self.board_received, self.board_underruns, _, _, self.board_return_drops = struct.unpack('<4sIIIII', data)
-                                last_ack = time.monotonic()
+                                last_ack = time.perf_counter()
                                 self.phase, self.status = 'connected', tr('양방향 연결됨 · 기기 소리는 선택한 출력으로 재생')
                             elif not self.listening.state(data): self.returns.push(data)
                     if now - max(started, last_ack) > 8:

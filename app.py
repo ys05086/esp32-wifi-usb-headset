@@ -520,6 +520,9 @@ class App:
             self.client.stop()
             self.update_display()
             return
+        # A USB change can reassign a PortAudio index while the window stays open.
+        # Resolve the saved names and host APIs again before opening either stream.
+        self.refresh()
         if self.readiness()[0]:
             self.update_display()
             return
@@ -662,12 +665,16 @@ class App:
             tr('입력 {v0} Hz → 전송 48000 Hz → 출력 {v1} Hz', v0=c.input_rate, v1=c.output_rate),
             tr('송신 {v0} · 보드 수신 {v1} · 보드 버퍼 부족 {v2}', v0=c.sent, v1=c.board_received, v2=c.board_underruns),
             tr('최대 수신 간격 {v0:.1f} ms · 늦은 패킷 {v1} · 순서 복원 {v2}', v0=b.max_gap_ms, v1=b.late, v2=b.reordered),
-            tr('입력 버림 {v0} · 출력 오류 {v1} · 마이크 범위 초과 {v2}', v0=c.input_drops,
+            tr('입력 오류 {v0} · 출력 오류 {v1} · 마이크 범위 초과 {v2}', v0=c.capture_errors,
                v1=c.playback_errors, v2=c.input_clipped_samples),
+            tr('송신 부족 {v0} · 마이크 큐 포화 {v1} · UDP 송신 실패 {v2}', v0=c.send_underruns,
+               v1=c.capture_overflow_drops, v2=c.socket_blocked_drops),
+            tr('오래된 음성 폐기 {v0} · 대기열 조절 {v1} · 수신 중복 {v2}',
+               v0=c.capture_expired_drops + c.send_stale_drops, v1=c.send_pressure_drops, v2=b.duplicates),
             tr('듣기 속도 보정 {v0:+.0f} ppm (−{v1}/+{v2} 프레임)', v0=c.level.rate_ppm, v1=c.level.removed, v2=c.level.added),
         ]
         if c.quality.mode == 'aac':
-            lines.append(tr('송신 부족 {v0} · AAC 버림 {v1}', v0=c.send_underruns, v1=c.quality_drops))
+            lines.append(tr('AAC 버림 {v0}', v0=c.quality_drops))
         return '\n\n'.join(lines)
 
     def close(self):

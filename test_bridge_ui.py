@@ -134,6 +134,19 @@ class BridgeUiTests(unittest.TestCase):
         ui.host.set('192.168.1.2')
         self.assertFalse(ui.button.instate(['disabled']))
 
+    def test_connect_rechecks_routing_after_device_list_changes(self):
+        ui = self.ui
+        self.devices.insert(2, endpoint('Other out', 0, 2))
+        with patch.object(app.HeadsetClient, 'start') as start:
+            ui.button.invoke()
+            start.assert_called_once()
+            self.assertEqual(ui.client.output_device, 3)
+            self.devices.pop()
+            ui.button.invoke()
+            start.assert_called_once()
+            self.assertEqual(ui.output.get(), '')
+            self.assertTrue(ui.button.instate(['disabled']))
+
     def test_failure_retry_mute_and_diagnostic_snapshot(self):
         ui = self.ui
         ui.board.host = '192.168.0.11'

@@ -35,5 +35,5 @@ the client, 2: the phone sets a volume), changes (UInt32, from either side), the
 Clients that do not know VSV1 can drop it.
 
 ACK: `<4sIIIII`, magic VSA2, total mic packets received, USB mic underruns, queued mic frames, return packets sent, return packets dropped.
-The PC buffers 40 ms before playback and drops stale queued audio after 300 ms without packets.
+The PC primes playback with 40, 80 (default) or 120 ms of audio. After more than 300 ms without valid return packets it clears queued speech and resets the playback converter. This is receiver behavior and does not change the wire format.
 Only a stopped/expired owner can be replaced by another endpoint. Use headphones to prevent acoustic feedback.

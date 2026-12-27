@@ -31,6 +31,12 @@ class PCMConverter:
             source_rate, target_rate, 1, dtype='float32', quality='HQ')
         self.pending = np.empty(0, dtype=np.float32)
 
+    def clear(self):
+        """Do not let delayed filter output cross a stream discontinuity."""
+        self.pending = self.pending[:0]
+        if self.resampler is not None:
+            self.resampler.clear()
+
     def push(self, samples):
         samples = np.asarray(samples, dtype=np.float32)
         if self.resampler is not None:
